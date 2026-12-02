@@ -1,0 +1,17 @@
+{
+  "id": "default",
+  "name": "极简暗夜",
+  "version": "1.0.0",
+  "layout": {
+    "edge_width": "4px",
+    "capsule_radius": "16px"
+  },
+  "assets": {
+    "avatar_idle": "",
+    "avatar_alert": "",
+    "avatar_suggest": "",
+    "sound_notify": "",
+    "sound_launch": "",
+    "sound_suggest": ""
+  }
+}

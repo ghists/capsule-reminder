@@ -1,0 +1,58 @@
+/* 内置默认皮肤：极简暗夜 */
+:root {
+  --edge-color: rgba(99, 102, 241, 0.78);
+  --capsule-bg: rgba(22, 22, 26, 0.94);
+  --capsule-blur: 14px;
+  --capsule-border: rgba(255, 255, 255, 0.12);
+  --text-primary: #f4f4f5;
+  --text-secondary: #a1a1aa;
+  --accent-color: #818cf8;
+  --danger-color: #f87171;
+  --surface-subtle: rgba(255, 255, 255, 0.06);
+  --surface-hover: rgba(255, 255, 255, 0.11);
+  --shadow-color: rgba(0, 0, 0, 0.42);
+  --edge-width: 4px;
+  --capsule-radius: 16px;
+  --suggest-glow: rgba(56, 189, 248, 0.7);
+}
+
+#capsule[data-state="idle"] .edge-pill {
+  box-shadow: 0 0 12px var(--edge-color);
+}
+
+#capsule[data-state="idle"] .edge-pill:hover {
+  box-shadow: 0 0 16px var(--accent-color);
+}
+
+#capsule[data-state="expand"] .capsule-panel {
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--text-primary) 8%, transparent), 0 16px 36px var(--shadow-color);
+}
+
+#capsule[data-state="alert"] .capsule-panel {
+  border-color: var(--accent-color);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--text-primary) 10%, transparent), 0 0 24px var(--edge-color), 0 16px 36px var(--shadow-color);
+  animation: capsule-alert-pulse 1.8s ease-in-out infinite;
+}
+
+#capsule[data-state="launch"] .capsule-panel {
+  border-color: var(--accent-color);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--text-primary) 8%, transparent), 0 12px 28px var(--shadow-color);
+}
+
+#capsule[data-state="suggest"] .capsule-panel {
+  border-color: var(--suggest-glow, rgba(56, 189, 248, 0.7));
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--text-primary) 10%, transparent), 0 0 18px var(--suggest-glow, rgba(56, 189, 248, 0.45)), 0 12px 28px var(--shadow-color);
+}
+
+#capsule[data-has-inbox="true"] .edge-pill {
+  box-shadow: 0 0 14px var(--suggest-glow, rgba(56, 189, 248, 0.7));
+}
+
+@keyframes capsule-alert-pulse {
+  0%, 100% {
+    box-shadow: 0 0 16px var(--edge-color), 0 14px 32px var(--shadow-color);
+  }
+  50% {
+    box-shadow: 0 0 28px var(--accent-color), 0 16px 36px var(--shadow-color);
+  }
+}

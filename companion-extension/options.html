@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Capsule Reminder Companion 设置</title>
+    <style>
+      :root {
+        color-scheme: dark;
+      }
+      body {
+        margin: 0;
+        padding: 16px;
+        min-width: 360px;
+        background: #14171f;
+        color: #eef1f7;
+        font-family: "Segoe UI", "Microsoft YaHei", sans-serif;
+        font-size: 13px;
+        line-height: 1.5;
+      }
+      h1 {
+        margin: 0 0 12px;
+        font-size: 15px;
+        font-weight: 600;
+      }
+      .grid {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      label {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+      label span {
+        color: #a9b3c7;
+        font-size: 12px;
+      }
+      input {
+        box-sizing: border-box;
+        width: 100%;
+        padding: 7px 10px;
+        border-radius: 6px;
+        border: 1px solid #2b3242;
+        background: #1c212c;
+        color: #eef1f7;
+        font-size: 13px;
+        outline: none;
+      }
+      input:focus {
+        border-color: #7c8cff;
+      }
+      .actions {
+        display: flex;
+        gap: 8px;
+        margin-top: 6px;
+        align-items: center;
+      }
+      button {
+        padding: 7px 12px;
+        border-radius: 6px;
+        border: 1px solid #2e3648;
+        background: #232938;
+        color: #eef1f7;
+        cursor: pointer;
+        font-size: 12px;
+      }
+      button.primary {
+        background: #5b6ef5;
+        border-color: #5b6ef5;
+        color: #ffffff;
+        font-weight: 600;
+      }
+      .status {
+        margin-top: 4px;
+        font-size: 12px;
+        color: #9aa7bd;
+        min-height: 18px;
+      }
+      .status.ok {
+        color: #5cd69a;
+      }
+      .status.err {
+        color: #ff7a85;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>Capsule Reminder 伴侣设置</h1>
+    <div class="grid">
+      <label>
+        <span>本地 HTTP 接入端口（与桌面端设置一致）</span>
+        <input id="opt-port" type="number" min="1024" max="65535" value="17321" />
+      </label>
+      <label>
+        <span>鉴权 Token（X-Capsule-Token，桌面端留空则此处留空）</span>
+        <input id="opt-token" type="password" placeholder="可选" />
+      </label>
+      <label>
+        <span>页面停留识别延迟（毫秒，默认 650；用量/商品页及切回标签自动 250ms 极速触发）</span>
+        <input id="opt-dwell" type="number" min="250" max="60000" step="50" value="650" />
+      </label>
+      <label>
+        <span>自定义关注关键词（逗号分隔）</span>
+        <input id="opt-keywords" type="text" placeholder="例如：RTX 5090, 开放公测, 体检" />
+      </label>
+      <div class="actions">
+        <button type="button" class="primary" id="btn-save">保存设置</button>
+        <button type="button" id="btn-test">测试连接</button>
+      </div>
+      <div class="status" id="opt-status"></div>
+    </div>
+    <script src="defaults.js"></script>
+    <script src="options.js"></script>
+  </body>
+</html>

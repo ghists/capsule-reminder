@@ -1,0 +1,26 @@
+{
+  "manifest_version": 3,
+  "name": "Capsule Reminder Companion",
+  "version": "0.2.4",
+  "description": "极简本地伴侣插件：后台安全代发、工具栏快捷面板、网页实时盯梢与 AI 额度重置提取，并推送到本机 Capsule Reminder",
+  "permissions": ["storage", "activeTab"],
+  "host_permissions": ["http://127.0.0.1/*"],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "Capsule Reminder 快捷面板",
+    "default_popup": "popup.html"
+  },
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": false
+  },
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["defaults.js", "content.js"],
+      "run_at": "document_end"
+    }
+  ]
+}

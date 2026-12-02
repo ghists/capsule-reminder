@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Capsule Reminder 快捷面板</title>
+    <style>
+      :root {
+        color-scheme: dark;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        padding: 12px;
+        width: 344px;
+        background: #131620;
+        color: #eef1f7;
+        font-family: "Segoe UI", "Microsoft YaHei", sans-serif;
+        font-size: 12.5px;
+        line-height: 1.45;
+      }
+      .topbar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+        margin-bottom: 10px;
+      }
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        font-weight: 600;
+        font-size: 13px;
+      }
+      .dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: #6c768a;
+        display: inline-block;
+      }
+      .dot.ok {
+        background: #5cd69a;
+        box-shadow: 0 0 6px rgba(92, 214, 154, 0.7);
+      }
+      .dot.err {
+        background: #ff7a85;
+      }
+      .top-actions {
+        display: flex;
+        gap: 4px;
+      }
+      .card {
+        background: #1b202d;
+        border: 1px solid #2b3245;
+        border-radius: 10px;
+        padding: 9px;
+        margin-bottom: 9px;
+      }
+      .card-title {
+        font-size: 11.5px;
+        color: #9ba7be;
+        margin-bottom: 6px;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+      }
+      .row {
+        display: flex;
+        gap: 6px;
+        align-items: center;
+      }
+      input[type="text"],
+      input[type="number"] {
+        width: 100%;
+        padding: 6px 8px;
+        border-radius: 6px;
+        border: 1px solid #2e374c;
+        background: #121620;
+        color: #eef1f7;
+        font-size: 12px;
+        outline: none;
+      }
+      input:focus {
+        border-color: #7c8cff;
+      }
+      button {
+        padding: 5px 10px;
+        border-radius: 6px;
+        border: 1px solid #303a50;
+        background: #232a3b;
+        color: #eef1f7;
+        cursor: pointer;
+        font-size: 11.5px;
+        white-space: nowrap;
+      }
+      button:hover {
+        border-color: #6b7cff;
+      }
+      button.primary {
+        background: #5b6ef5;
+        border-color: #5b6ef5;
+        color: #ffffff;
+        font-weight: 600;
+      }
+      button.chip {
+        padding: 3px 8px;
+        font-size: 11px;
+        background: #161b26;
+      }
+      button.chip.active {
+        border-color: #7c8cff;
+        background: rgba(91, 110, 245, 0.22);
+        color: #b7c3ff;
+      }
+      .chips {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 5px;
+        margin: 6px 0;
+        align-items: center;
+      }
+      .price-wrap {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+      }
+      .price-wrap input {
+        width: 74px;
+        padding: 3px 6px;
+        font-size: 11px;
+      }
+      .page-preview {
+        font-size: 11.5px;
+        color: #d6dceb;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        margin-bottom: 4px;
+      }
+      .page-url {
+        font-size: 10.5px;
+        color: #8793aa;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .feedback {
+        font-size: 11.5px;
+        min-height: 16px;
+        margin-top: 5px;
+        color: #9ba7be;
+      }
+      .feedback.ok {
+        color: #5cd69a;
+      }
+      .feedback.err {
+        color: #ff7a85;
+      }
+      .task-list {
+        list-style: none;
+        margin: 0;
+        padding: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 5px;
+        max-height: 150px;
+        overflow-y: auto;
+      }
+      .task-item {
+        padding: 6px 8px;
+        border-radius: 7px;
+        background: #131722;
+        border: 1px solid #262d3e;
+      }
+      .task-head {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 6px;
+      }
+      .task-name {
+        font-weight: 500;
+        font-size: 12px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .task-tag {
+        font-size: 10px;
+        padding: 1px 6px;
+        border-radius: 999px;
+        background: #232b3e;
+        color: #a9b6d0;
+        flex-shrink: 0;
+      }
+      .task-sub {
+        font-size: 10.5px;
+        color: #8894ab;
+        margin-top: 2px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="topbar">
+      <div class="brand">
+        <span class="dot" id="conn-dot"></span>
+        <span>Capsule 伴侣</span>
+        <span id="conn-text" style="font-size: 11px; color: #8c98b0; font-weight: 400">连接中...</span>
+      </div>
+      <div class="top-actions">
+        <button type="button" id="btn-wake">唤醒胶囊</button>
+        <button type="button" id="btn-options" title="扩展选项">⚙</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">
+        <span>快捷新建提醒</span>
+        <span style="font-size: 10.5px; color: #79859e">自动关联当前页溯源</span>
+      </div>
+      <div class="row">
+        <input id="popup-nl-input" type="text" placeholder="如：15分钟后开会 / 明早9点发周报" />
+        <button type="button" class="primary" id="btn-nl-submit">新建</button>
+      </div>
+      <div class="feedback" id="nl-feedback"></div>
+    </div>
+
+    <div class="card" id="watch-card">
+      <div class="card-title">
+        <span>盯住当前网页（条件 / 价格监控）</span>
+      </div>
+      <div class="page-preview" id="cur-page-title">正在读取当前标签页...</div>
+      <div class="page-url" id="cur-page-url"></div>
+      <div class="chips" id="watch-preset-chips">
+        <button type="button" class="chip active" data-preset="stock">有货/开售</button>
+        <button type="button" class="chip" data-preset="diff">内容更新</button>
+        <button type="button" class="chip" data-preset="price">价格 ≤</button>
+        <span class="price-wrap" id="price-input-wrap" hidden>
+          <span>¥</span>
+          <input id="popup-price-input" type="number" min="1" step="1" value="4299" />
+        </span>
+      </div>
+      <div class="row">
+        <input id="popup-watch-rule" type="text" value="有货、现货或正式开售时提醒" placeholder="输入自定义触发条件" />
+        <button type="button" class="primary" id="btn-watch-page">盯住此页</button>
+      </div>
+      <div class="feedback" id="watch-feedback"></div>
+    </div>
+
+    <div class="card" style="margin-bottom: 0">
+      <div class="card-title">
+        <span>桌面端活跃任务与监控</span>
+        <button type="button" class="chip" id="btn-refresh-tasks">刷新</button>
+      </div>
+      <ul class="task-list" id="popup-task-list"></ul>
+    </div>
+
+    <script src="defaults.js"></script>
+    <script src="popup.js"></script>
+  </body>
+</html>

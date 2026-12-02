@@ -1,0 +1,1200 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Capsule Reminder · 设置</title>
+    <link rel="stylesheet" href="./default-skin/theme.css" />
+    <link rel="stylesheet" href="./settings.css" />
+    <style id="skin-theme-style"></style>
+  </head>
+  <body>
+    <div class="settings-shell">
+      <aside class="sidebar">
+        <div class="brand">
+          <span class="brand-pill"></span>
+          <div>
+            <div class="brand-title">Capsule Reminder</div>
+            <div class="brand-sub">应用设置与任务台</div>
+          </div>
+        </div>
+
+        <nav class="nav-list" id="settings-nav">
+          <button type="button" class="nav-item is-active" data-tab="llm">大模型配置</button>
+          <button type="button" class="nav-item" data-tab="ui">外观与交互</button>
+          <button type="button" class="nav-item" data-tab="skins">皮肤管理</button>
+          <button type="button" class="nav-item" data-tab="system">系统与任务</button>
+          <button type="button" class="nav-item" data-tab="calendar">日历与日程</button>
+          <button type="button" class="nav-item" data-tab="v2">智能感知与提醒</button>
+          <button type="button" class="nav-item" data-tab="storage">缓存与历史</button>
+          <button type="button" class="nav-item" data-tab="about">关于与诊断</button>
+        </nav>
+
+        <div class="sidebar-footer">
+          <button type="button" class="btn-ghost btn-block" id="btn-sidebar-data-dir">打开数据目录</button>
+        </div>
+      </aside>
+
+      <div class="workspace">
+        <main class="content">
+          <!-- 1. 大模型配置 -->
+          <section class="tab-panel" id="tab-llm">
+            <header class="panel-header">
+              <h1>大模型规则编译器</h1>
+              <p>仅在输入自然语言创建任务时按需调用一次，日常定时调度 0 Token 消耗。</p>
+            </header>
+
+            <div class="card">
+              <div class="section-bar">
+                <span class="card-label">常用服务商预设</span>
+                <span class="field-hint">点击一键填充地址与默认模型，也可下方自由配置</span>
+              </div>
+              <div class="preset-row" id="llm-presets">
+                <button type="button" class="btn-chip" data-provider="openai" data-url="https://api.openai.com/v1" data-model="gpt-4o-mini">OpenAI</button>
+                <button type="button" class="btn-chip" data-provider="deepseek" data-url="https://api.deepseek.com/v1" data-model="deepseek-chat">DeepSeek</button>
+                <button type="button" class="btn-chip" data-provider="gemini" data-url="https://generativelanguage.googleapis.com/v1beta/openai" data-model="gemini-2.5-flash">Google Gemini</button>
+                <button type="button" class="btn-chip" data-provider="openrouter" data-url="https://openrouter.ai/api/v1" data-model="openai/gpt-4o-mini">OpenRouter</button>
+                <button type="button" class="btn-chip" data-provider="siliconflow" data-url="https://api.siliconflow.cn/v1" data-model="Qwen/Qwen2.5-7B-Instruct">硅基流动</button>
+                <button type="button" class="btn-chip" data-provider="qwen" data-url="https://dashscope.aliyuncs.com/compatible-mode/v1" data-model="qwen-plus">通义千问</button>
+                <button type="button" class="btn-chip" data-provider="zhipu" data-url="https://open.bigmodel.cn/api/paas/v4" data-model="glm-4-flash">智谱 GLM</button>
+                <button type="button" class="btn-chip" data-provider="moonshot" data-url="https://api.moonshot.cn/v1" data-model="moonshot-v1-8k">Kimi</button>
+                <button type="button" class="btn-chip" data-provider="ark" data-url="https://ark.cn-beijing.volces.com/api/v3" data-model="doubao-1-5-lite-32k-250115">豆包方舟</button>
+                <button type="button" class="btn-chip" data-provider="groq" data-url="https://api.groq.com/openai/v1" data-model="llama-3.3-70b-versatile">Groq</button>
+                <button type="button" class="btn-chip" data-provider="ollama" data-url="http://127.0.0.1:11434/v1" data-model="qwen2.5:7b">Ollama (本地)</button>
+                <button type="button" class="btn-chip" data-provider="lmstudio" data-url="http://127.0.0.1:1234/v1" data-model="local-model">LM Studio (本地)</button>
+              </div>
+
+              <div class="divider-line"></div>
+
+              <div class="section-bar">
+                <span class="card-label">自定义服务商</span>
+                <div class="inline-actions">
+                  <button type="button" class="btn-ghost btn-xs" id="btn-save-as-custom">当前配置存为自定义</button>
+                  <button type="button" class="btn-secondary btn-xs" id="btn-toggle-custom-form">+ 新增自定义</button>
+                </div>
+              </div>
+              <div class="preset-row" id="custom-provider-list"></div>
+
+              <form class="custom-provider-box form-grid" id="custom-provider-form" hidden>
+                <div class="field-row">
+                  <label class="field">
+                    <span>服务商名称</span>
+                    <input id="custom-prov-name" type="text" placeholder="例如：我的中转站 / 公司网关" required />
+                  </label>
+                  <label class="field">
+                    <span>默认模型</span>
+                    <input id="custom-prov-model" type="text" placeholder="gpt-4o-mini" />
+                  </label>
+                </div>
+                <label class="field">
+                  <span>API Base URL</span>
+                  <input id="custom-prov-url" type="url" placeholder="https://your-endpoint.com/v1" required />
+                </label>
+                <label class="field">
+                  <span>API Key（本地可留空）</span>
+                  <input id="custom-prov-key" type="password" placeholder="sk-..." />
+                </label>
+                <div class="inline-actions">
+                  <button type="submit" class="btn-primary btn-xs">保存并使用</button>
+                  <button type="button" class="btn-ghost btn-xs" id="btn-cancel-custom-form">取消</button>
+                </div>
+              </form>
+            </div>
+
+            <div class="card form-grid">
+              <label class="field">
+                <span>API Base URL（OpenAI 兼容接口地址）</span>
+                <input id="cfg-base-url" type="url" placeholder="https://api.openai.com/v1" required />
+              </label>
+
+              <label class="field">
+                <span>API Key（本地 Ollama / LM Studio 可留空）</span>
+                <div class="input-with-btn">
+                  <input id="cfg-api-key" type="password" placeholder="sk-..." />
+                  <button type="button" class="btn-ghost" id="btn-toggle-key">显示</button>
+                </div>
+              </label>
+
+              <div class="field-row">
+                <label class="field">
+                  <span>模型名称 (Model)</span>
+                  <div class="input-with-btn">
+                    <input id="cfg-model" type="text" list="fetched-models-datalist" placeholder="gpt-4o-mini" required />
+                    <button type="button" class="btn-ghost" id="btn-save-model" title="保存当前输入的模型到常用列表">保存模型</button>
+                    <button type="button" class="btn-secondary" id="btn-fetch-models">一键拉取模型</button>
+                  </div>
+                  <datalist id="fetched-models-datalist"></datalist>
+                </label>
+                <label class="field field-sm">
+                  <span>请求超时 (秒)</span>
+                  <input id="cfg-timeout" type="number" min="3" max="120" required />
+                </label>
+              </div>
+
+              <div class="saved-models-box" id="saved-models-box">
+                <div class="section-bar">
+                  <span class="field-hint">已保存的模型（点击切换，保存设置时自动记住输入过的模型）</span>
+                  <span class="value-pill" id="saved-models-count">0 个</span>
+                </div>
+                <div class="preset-row saved-models-list" id="saved-models-list"></div>
+              </div>
+
+              <div class="model-picker-panel" id="model-picker-panel" hidden>
+                <div class="model-picker-toolbar">
+                  <input id="model-search-input" type="text" placeholder="输入关键字筛选模型（例如 flash、qwen、4o）" />
+                  <span class="value-pill" id="model-picker-count">0 个</span>
+                  <button type="button" class="btn-ghost btn-xs" id="btn-close-model-picker">收起</button>
+                </div>
+                <div class="model-picker-list" id="model-picker-list"></div>
+              </div>
+
+              <div class="inline-actions">
+                <button type="button" class="btn-secondary" id="btn-test-llm">测试连接</button>
+                <span class="inline-feedback" id="llm-test-result"></span>
+              </div>
+            </div>
+
+            <div class="card form-grid">
+              <div class="section-bar">
+                <span class="card-label">Token 节约策略</span>
+                <span class="value-pill" id="parse-stats-bar">本次运行统计：本地零 Token 0 次 · 缓存命中 0 次 · 大模型调用 0 次</span>
+              </div>
+
+              <label class="switch-row">
+                <div>
+                  <div class="switch-title">优先使用本地零 Token 规则引擎（推荐）</div>
+                  <div class="switch-sub">常见中文定时提醒与打开指令在本地毫秒级解析，0 Token 消耗；仅复杂语句回退大模型</div>
+                </div>
+                <input id="cfg-local-first" type="checkbox" checked />
+              </label>
+
+              <label class="switch-row">
+                <div>
+                  <div class="switch-title">启用重复指令本地缓存</div>
+                  <div class="switch-sub">重复提交相同规则或短时重试直接复用本地结果，避免重复计费</div>
+                </div>
+                <input id="cfg-enable-cache" type="checkbox" checked />
+              </label>
+
+              <div class="field-hint">
+                已自动启用精简 System Prompt（节省 50%+ 输入 Token）与输出上限控制；日常定时调度永久 0 Token。
+              </div>
+            </div>
+          </section>
+
+          <!-- 2. 外观与交互 -->
+          <section class="tab-panel" id="tab-ui" hidden>
+            <header class="panel-header">
+              <h1>外观与交互</h1>
+              <p>配置窗口形态（贴边自动收起 / 常驻悬浮窗）、鼠标穿透、倒计时模式与全局热键。</p>
+            </header>
+
+            <div class="card form-grid">
+              <div class="field">
+                <span>窗口显示模式</span>
+                <div class="segmented" id="window-mode-segmented">
+                  <button type="button" class="seg-btn is-active" data-floating="false">贴边自动收起</button>
+                  <button type="button" class="seg-btn" data-floating="true">常驻悬浮窗（不自动收起）</button>
+                </div>
+                <span class="field-hint">常驻悬浮窗可拖到屏幕任意位置，默认不抢占前台焦点，不会打断正在进行的打字或游戏操作。</span>
+              </div>
+
+              <label class="switch-row">
+                <div>
+                  <div class="switch-title">悬浮窗鼠标穿透（不影响前台点击操作）</div>
+                  <div class="switch-sub">仅常驻悬浮窗模式可开启；点击悬浮窗直接穿透到底层应用，可通过托盘菜单或全局热键随时解除</div>
+                </div>
+                <input id="cfg-click-through" type="checkbox" disabled />
+              </label>
+
+              <label class="switch-row">
+                <div>
+                  <div class="switch-title">默认使用倒计时模式</div>
+                  <div class="switch-sub">开启后主界面以紧凑倒计时面板形态呈现，也可通过顶部标签随时与任务模式互切</div>
+                </div>
+                <input id="cfg-countdown-mode" type="checkbox" />
+              </label>
+
+              <div class="field">
+                <span>停靠屏幕边缘（贴边模式生效，可直接拖动到左/右任意高度）</span>
+                <div class="segmented" id="edge-segmented">
+                  <button type="button" class="seg-btn" data-edge="left">左侧边缘</button>
+                  <button type="button" class="seg-btn" data-edge="right">右侧边缘</button>
+                </div>
+              </div>
+
+              <div class="field">
+                <div class="field-label-row">
+                  <span>垂直锚定高度</span>
+                  <span class="value-pill" id="y-ratio-label">50%</span>
+                </div>
+                <input id="cfg-y-ratio" type="range" min="5" max="95" step="1" value="50" />
+              </div>
+
+              <div class="field">
+                <div class="field-label-row">
+                  <span>胶囊窗口缩放大小</span>
+                  <span class="value-pill" id="ui-scale-label">100%</span>
+                </div>
+                <input id="cfg-ui-scale" type="range" min="70" max="150" step="5" value="100" />
+              </div>
+
+              <div class="field">
+                <div class="field-label-row">
+                  <span>整体不透明度</span>
+                  <span class="value-pill" id="ui-opacity-label">100%</span>
+                </div>
+                <input id="cfg-ui-opacity" type="range" min="20" max="100" step="2" value="100" />
+              </div>
+
+              <div class="field">
+                <div class="field-label-row">
+                  <span>背景底色不透明度</span>
+                  <span class="value-pill" id="bg-opacity-label">94%</span>
+                </div>
+                <input id="cfg-bg-opacity" type="range" min="0" max="100" step="2" value="94" />
+                <span class="field-hint">调至 0% 时背景完全透明（无边框磨砂），仅显示文字与清晰阴影。</span>
+              </div>
+
+              <div>
+                <button type="button" class="btn-ghost" id="btn-reset-appearance">恢复默认尺寸与透明度</button>
+              </div>
+
+              <div class="field">
+                <span>全局呼出 / 收起热键</span>
+                <div class="input-with-btn">
+                  <input id="cfg-hotkey" type="text" placeholder="Alt+Shift+Space" required />
+                  <button type="button" class="btn-secondary" id="btn-record-hotkey">录制热键</button>
+                  <button type="button" class="btn-ghost" id="btn-reset-hotkey">默认</button>
+                </div>
+                <span class="field-hint" id="hotkey-hint">点击「录制热键」后直接按下组合键，按 Esc 取消录制。</span>
+                <span class="field-hint" id="hotkey-runtime-status"></span>
+              </div>
+
+              <label class="field">
+                <span>自动化执行反馈自动收回时间 (毫秒)</span>
+                <input id="cfg-collapse-ms" type="number" min="500" max="30000" step="100" required />
+              </label>
+
+              <label class="switch-row">
+                <div>
+                  <div class="switch-title">自然语言解析后免确认直接保存</div>
+                  <div class="switch-sub">关闭时将在胶囊内回显未来 3 次触发时间，按 Enter 确认后才激活任务</div>
+                </div>
+                <input id="cfg-auto-save" type="checkbox" />
+              </label>
+            </div>
+          </section>
+
+          <!-- 3. 皮肤管理 -->
+          <section class="tab-panel" id="tab-skins" hidden>
+            <header class="panel-header">
+              <h1>皮肤管理</h1>
+              <p>切换内置或本地扩展皮肤，支持实时热切换；皮肤文件损坏时自动降级到默认皮肤。</p>
+            </header>
+
+            <div class="toolbar-row">
+              <button type="button" class="btn-secondary" id="btn-refresh-skins">刷新皮肤列表</button>
+              <button type="button" class="btn-ghost" id="btn-open-skins-dir">打开皮肤目录</button>
+            </div>
+
+            <div class="skin-grid" id="settings-skin-list"></div>
+          </section>
+
+          <!-- 4. 系统与任务 -->
+          <section class="tab-panel" id="tab-system" hidden>
+            <header class="panel-header">
+              <h1>系统与任务</h1>
+              <p>配置后台常驻调度行为，并可直接在设置页手动创建或管理全部本地任务。</p>
+            </header>
+
+            <div class="card form-grid">
+              <label class="switch-row">
+                <div>
+                  <div class="switch-title">开机自动启动</div>
+                  <div class="switch-sub">随系统登录静默启动，驻留系统托盘并在屏幕边缘待命</div>
+                </div>
+                <input id="cfg-autostart" type="checkbox" />
+              </label>
+
+              <div class="field-row">
+                <label class="field">
+                  <span>后台调度轮询间隔 (秒)</span>
+                  <input id="cfg-poll-secs" type="number" min="1" max="3600" required />
+                </label>
+                <div class="field field-align-end">
+                  <button type="button" class="btn-ghost" id="btn-open-data-dir">打开数据目录</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="section-bar">
+                <span class="card-label" id="task-form-title">新建本地任务（无需大模型）</span>
+                <button type="button" class="btn-ghost" id="btn-toggle-new-task">展开表单</button>
+              </div>
+
+              <form class="form-grid" id="new-task-form" hidden>
+                <div class="field-row">
+                  <label class="field">
+                    <span>任务标题</span>
+                    <input id="new-task-title" type="text" placeholder="例如：每日站会提醒" required />
+                  </label>
+                  <label class="field field-sm">
+                    <span>调度类型</span>
+                    <select id="new-task-type">
+                      <option value="once">单次定时</option>
+                      <option value="cron">Cron 循环</option>
+                      <option value="interval">间隔循环</option>
+                    </select>
+                  </label>
+                  <label class="field field-sm">
+                    <span>提醒分级</span>
+                    <select id="new-task-priority">
+                      <option value="">自动（会议强提醒）</option>
+                      <option value="low">轻提醒（静音）</option>
+                      <option value="normal">标准提醒</option>
+                      <option value="urgent">强提醒（复响）</option>
+                    </select>
+                  </label>
+                </div>
+
+                <div class="field-row">
+                  <label class="field" id="wrap-once-at">
+                    <span>触发时间 (本地时间)</span>
+                    <input id="new-task-run-at" type="datetime-local" />
+                  </label>
+                  <label class="field" id="wrap-cron-expr" hidden>
+                    <span>5 位 Cron 表达式 (分 时 日 月 周)</span>
+                    <input id="new-task-cron" type="text" placeholder="0 20 * * 1-5" />
+                  </label>
+                  <div class="field-row" id="wrap-interval-cfg" hidden>
+                    <label class="field">
+                      <span>间隔分钟数</span>
+                      <input id="new-task-interval-mins" type="number" min="1" max="43200" value="60" />
+                    </label>
+                    <label class="field">
+                      <span>每日起始 (HH:MM)</span>
+                      <input id="new-task-interval-start" type="text" placeholder="09:00" />
+                    </label>
+                    <label class="field">
+                      <span>每日结束 (HH:MM)</span>
+                      <input id="new-task-interval-end" type="text" placeholder="18:00" />
+                    </label>
+                  </div>
+                  <label class="field field-sm">
+                    <span>漏跑策略</span>
+                    <select id="new-task-missed">
+                      <option value="skip">错过跳过</option>
+                      <option value="catch_up_once">补发一次</option>
+                    </select>
+                  </label>
+                </div>
+
+                <label class="switch-row" id="wrap-interval-afk" hidden>
+                  <div>
+                    <div class="switch-title">离座 ≥3 分钟自动跳过</div>
+                    <div class="switch-sub">适合久坐喝水/护眼休息提醒，无键鼠操作时静默跳过本轮</div>
+                  </div>
+                  <input id="new-task-interval-afk" type="checkbox" />
+                </label>
+
+                <label class="field" id="wrap-holiday-mode" hidden>
+                  <span>中国法定节假日调度过滤（Cron 可选）</span>
+                  <select id="new-task-holiday-mode">
+                    <option value="none">不区分节假日（严格按 Cron 执行）</option>
+                    <option value="cn_workday">仅中国法定工作日（跳过节假日，周末调休补班正常触发）</option>
+                    <option value="cn_skip_holiday">跳过法定节假日（法定休假日不触发，其余日按 Cron 执行）</option>
+                  </select>
+                </label>
+
+                <label class="field">
+                  <span>弹窗提醒正文 (notify，可选)</span>
+                  <input id="new-task-notify" type="text" placeholder="留空则不弹窗提醒" />
+                </label>
+
+                <label class="field">
+                  <span>自动打开网页 / 文件夹 / 软件 (open，可选)</span>
+                  <input id="new-task-open" type="text" placeholder="例如：https://aistudio.google.com 或 D:\Work" />
+                </label>
+
+                <div class="field-row">
+                  <label class="field">
+                    <span>无黑框拉起命令 (launch，可选)</span>
+                    <input id="new-task-launch" type="text" placeholder="例如：python 或 wt" />
+                  </label>
+                  <label class="field">
+                    <span>命令参数（空格分隔）</span>
+                    <input id="new-task-args" type="text" placeholder="例如：run --headless" />
+                  </label>
+                </div>
+
+                <div class="inline-actions">
+                  <button type="submit" class="btn-primary" id="btn-submit-new-task">创建并启用任务</button>
+                  <button type="button" class="btn-ghost" id="btn-cancel-edit-task" hidden>取消编辑</button>
+                  <span class="inline-feedback" id="new-task-feedback"></span>
+                </div>
+              </form>
+            </div>
+
+            <div class="card">
+              <div class="section-bar">
+                <span class="card-label" id="tasks-total-label">全部任务 (0)</span>
+                <button type="button" class="btn-ghost" id="btn-refresh-tasks">刷新</button>
+              </div>
+              <ul class="task-manage-list" id="settings-task-list"></ul>
+            </div>
+          </section>
+
+          <!-- 5. 缓存与历史 -->
+          <section class="tab-panel" id="tab-storage" hidden>
+            <header class="panel-header">
+              <h1>缓存与历史</h1>
+              <p>指定存放本地编译缓存（parse_cache、倒计时状态）与执行历史记录的自定义文件夹。</p>
+            </header>
+
+            <div class="card form-grid">
+              <label class="field">
+                <span>自定义缓存与历史文件夹（留空则存放在默认数据目录）</span>
+                <div class="input-with-btn">
+                  <input id="cfg-storage-dir" type="text" placeholder="例如：D:\CapsuleCache（留空使用默认目录）" />
+                  <button type="button" class="btn-secondary" id="btn-pick-storage-dir">选择文件夹…</button>
+                  <button type="button" class="btn-ghost" id="btn-reset-storage-dir">恢复默认</button>
+                </div>
+                <span class="field-hint">更改路径后点击右下角「保存设置」，系统会自动校验权限并将原有缓存与历史迁移到新目录。</span>
+              </label>
+
+              <label class="switch-row">
+                <div>
+                  <div class="switch-title">将全部提醒与网页监控任务同步至该文件夹（支持网盘多端同步）</div>
+                  <div class="switch-sub">开启后 tasks.json 会一并存放在上方自定义目录（如 OneDrive / 坚果云同步夹），多台电脑共享同一目录时自动检测外部变更并热加载。</div>
+                </div>
+                <input id="cfg-sync-tasks-dir" type="checkbox" />
+              </label>
+
+              <div class="storage-summary" id="storage-summary-box">正在读取存储路径状态...</div>
+
+              <div class="inline-actions">
+                <button type="button" class="btn-ghost" id="btn-open-storage-dir">打开当前目录</button>
+                <button type="button" class="btn-ghost" id="btn-clear-cache">清空编译缓存</button>
+                <button type="button" class="btn-danger-mini" id="btn-clear-history">清空历史记录</button>
+              </div>
+            </div>
+
+            <div class="card form-grid">
+              <div class="section-bar">
+                <span class="card-label">全量快照备份与恢复</span>
+                <span class="field-hint">含全部设置、活跃与归档任务及历史记录</span>
+              </div>
+
+              <label class="target-toggle-pill">
+                <input id="backup-include-secrets" type="checkbox" />
+                <span>导出时包含 API Key / Webhook 密钥 / 接入令牌（默认自动脱敏，仅本机加密保管时勾选）</span>
+              </label>
+
+              <label class="target-toggle-pill">
+                <input id="backup-merge-tasks" type="checkbox" checked />
+                <span>恢复时与当前任务及历史合并（取消勾选则全量覆盖替换）</span>
+              </label>
+
+              <div class="inline-actions">
+                <button type="button" class="btn-secondary" id="btn-export-backup">导出全量备份 (.json)</button>
+                <button type="button" class="btn-primary" id="btn-import-backup">从备份文件恢复…</button>
+                <span class="inline-feedback" id="backup-feedback"></span>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="section-bar">
+                <span class="card-label" id="history-total-label">执行与操作历史 (0)</span>
+                <button type="button" class="btn-ghost" id="btn-refresh-history">刷新</button>
+              </div>
+              <ul class="history-list" id="settings-history-list"></ul>
+            </div>
+          </section>
+
+          <!-- 6. 智能感知与提醒 (data-tab 保持 v2 兼容) -->
+          <section class="tab-panel" id="tab-v2" hidden>
+            <header class="panel-header">
+              <h1>智能感知、提醒送达与防打扰</h1>
+              <p>下载即用，自动通过 Windows 离线 OCR 捕捉活动抢购 / 每日签到 / Gemini 等 AI 额度刷新 / 聊天待办并智能分流提醒；本地 0 Token 初筛过滤 95% 无关内容。</p>
+            </header>
+
+            <div class="v2-group-title">一、提醒与时间策略</div>
+
+            <div class="card form-grid">
+              <div class="section-bar">
+                <span class="card-label">默认设提醒策略（免确认自动排期 / 针对性开关）</span>
+              </div>
+
+              <label class="switch-row">
+                <div>
+                  <div class="switch-title">识别到提醒时默认直接设为正式提醒</div>
+                  <div class="switch-sub">开启后命中定点/周期提醒直接启用并加入「即将触发」列表；关闭或取消勾选下方单项则退回待确认轻建议</div>
+                </div>
+                <input id="cfg-auto-confirm-reminders" type="checkbox" />
+              </label>
+
+              <div class="auto-confirm-targets" id="auto-confirm-targets">
+                <div class="target-toggle-group" id="scene-policies-group">
+                  <div class="scene-header-bar">
+                    <div class="target-toggle-title">按 6 大场景独立设定（默认仅会议/AI 额度自动设，其余先轻建议）</div>
+                    <div class="scene-presets-bar">
+                      <button type="button" class="btn-chip" id="btn-preset-minimal">极简专注</button>
+                      <button type="button" class="btn-chip" id="btn-preset-balanced">克制均衡</button>
+                    </div>
+                  </div>
+                  <div class="scene-matrix" id="scene-policies-matrix">
+                    <div class="scene-row" data-scene-key="ai_quota">
+                      <div class="scene-info">
+                        <div class="scene-name">AI 额度与冷却刷新</div>
+                        <div class="scene-desc">Gemini / Claude / Codex 等用量重置倒计时</div>
+                      </div>
+                      <div class="scene-seg" role="group">
+                        <button type="button" class="seg-btn" data-policy="auto">自动设提醒</button>
+                        <button type="button" class="seg-btn" data-policy="suggest">轻建议</button>
+                        <button type="button" class="seg-btn" data-policy="off">关闭</button>
+                      </div>
+                    </div>
+                    <div class="scene-row" data-scene-key="meeting_todo">
+                      <div class="scene-info">
+                        <div class="scene-name">会议与截止待办 <span class="scene-guard-note">防漏保护</span></div>
+                        <div class="scene-desc">聊天/邮件约定开会、体检、出行、截稿日程</div>
+                      </div>
+                      <div class="scene-seg" role="group">
+                        <button type="button" class="seg-btn" data-policy="auto">自动设提醒</button>
+                        <button type="button" class="seg-btn" data-policy="suggest">轻建议</button>
+                      </div>
+                    </div>
+                    <div class="scene-row" data-scene-key="fuzzy_todo">
+                      <div class="scene-info">
+                        <div class="scene-name">模糊口语待办 <span class="scene-guard-note">需选时间</span></div>
+                        <div class="scene-desc">“晚点提醒我”“有空去”等未定具体时刻事项</div>
+                      </div>
+                      <div class="scene-seg" role="group">
+                        <button type="button" class="seg-btn" data-policy="suggest">轻建议</button>
+                        <button type="button" class="seg-btn" data-policy="off">关闭</button>
+                      </div>
+                    </div>
+                    <div class="scene-row" data-scene-key="promo_event">
+                      <div class="scene-info">
+                        <div class="scene-name">活动抢购 / 放票 / 预告</div>
+                        <div class="scene-desc">明确未来开抢、优惠券领取或直播预约时间</div>
+                      </div>
+                      <div class="scene-seg" role="group">
+                        <button type="button" class="seg-btn" data-policy="auto">自动设提醒</button>
+                        <button type="button" class="seg-btn" data-policy="suggest">轻建议</button>
+                        <button type="button" class="seg-btn" data-policy="off">关闭</button>
+                      </div>
+                    </div>
+                    <div class="scene-row" data-scene-key="recurring_checkin">
+                      <div class="scene-info">
+                        <div class="scene-name">周期签到 / 打卡 / 例会</div>
+                        <div class="scene-desc">每日领积分、签到或固定周期循环任务</div>
+                      </div>
+                      <div class="scene-seg" role="group">
+                        <button type="button" class="seg-btn" data-policy="auto">自动设提醒</button>
+                        <button type="button" class="seg-btn" data-policy="suggest">轻建议</button>
+                        <button type="button" class="seg-btn" data-policy="off">关闭</button>
+                      </div>
+                    </div>
+                    <div class="scene-row" data-scene-key="product_watch">
+                      <div class="scene-info">
+                        <div class="scene-name">新品发售 / 降价盯梢</div>
+                        <div class="scene-desc">无明确发售日，需持续联网蹲守上架或降价</div>
+                      </div>
+                      <div class="scene-seg" role="group">
+                        <button type="button" class="seg-btn" data-policy="auto">自动设提醒</button>
+                        <button type="button" class="seg-btn" data-policy="suggest">轻建议</button>
+                        <button type="button" class="seg-btn" data-policy="off">关闭</button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="target-toggle-group" id="auto-confirm-sources-group">
+                  <div class="target-toggle-title">按触发来源允许直接设提醒（仅影响已设为「自动设提醒」的场景）</div>
+                  <div class="target-toggle-grid">
+                    <label class="target-toggle-pill">
+                      <input id="cfg-auto-confirm-screen" type="checkbox" />
+                      <span>屏幕无感 OCR</span>
+                    </label>
+                    <label class="target-toggle-pill">
+                      <input id="cfg-auto-confirm-clipboard" type="checkbox" />
+                      <span>剪贴板哨兵</span>
+                    </label>
+                    <label class="target-toggle-pill">
+                      <input id="cfg-auto-confirm-browser" type="checkbox" />
+                      <span>浏览器伴侣</span>
+                    </label>
+                    <label class="target-toggle-pill">
+                      <input id="cfg-auto-confirm-harness" type="checkbox" />
+                      <span>外部 Agent / HTTP API</span>
+                    </label>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="card form-grid">
+              <div class="section-bar">
+                <span class="card-label">提前准备与双提醒时间策略</span>
+              </div>
+
+              <div class="field-row-2">
+                <label class="field">
+                  <span>活动/抢购提前提醒 (分钟)</span>
+                  <input id="cfg-screen-lead-mins" type="number" min="0" max="60" />
+                </label>
+                <label class="field">
+                  <span>线下会议/出行提前准备 (分钟，默认 15)</span>
+                  <input id="cfg-meeting-lead-mins" type="number" min="0" max="120" />
+                </label>
+              </div>
+
+              <div class="field-row-2">
+                <label class="field">
+                  <span>线上会议提前准备 (分钟，默认 5)</span>
+                  <input id="cfg-online-meeting-lead" type="number" min="0" max="60" />
+                </label>
+                <label class="field">
+                  <span>AI 额度刷新后缓冲 (分钟，0=准点)</span>
+                  <input id="cfg-quota-refresh-grace" type="number" min="0" max="10" />
+                </label>
+              </div>
+
+              <label class="switch-row">
+                <div>
+                  <div class="switch-title">会议/活动自动设双提醒（提前准备 + 准点开始）</div>
+                  <div class="switch-sub">开启后命中开会、体检、出行或活动开抢时自动安排一条提前准备提醒和一条准点开始提醒（成组管理，手动确认仅需点一次）</div>
+                </div>
+                <input id="cfg-event-dual-reminder" type="checkbox" />
+              </label>
+            </div>
+
+            <div class="v2-group-title">二、捕获来源（屏幕 OCR / 剪贴板 / 本地 HTTP）</div>
+
+            <div class="card form-grid">
+              <div class="section-bar">
+                <span class="card-label">屏幕无感感知（下载即用 · Windows 离线 OCR）</span>
+                <span class="field-hint" id="v2-ocr-status">检测本地 OCR 引擎中...</span>
+              </div>
+
+              <label class="switch-row">
+                <div>
+                  <div class="switch-title">开启屏幕无感识图与消息/额度捕捉（聊天 · 浏览器 · AI 客户端）</div>
+                  <div class="switch-sub">支持 QQ/微信/钉钉/飞书收到的待办与会议、Gemini 等 AI 额度刷新倒计时、活动抢购与签到；画面停留后离线识图且纯内存即焚</div>
+                </div>
+                <input id="cfg-screen-enabled" type="checkbox" />
+              </label>
+
+              <div class="field-row-2">
+                <label class="field">
+                  <span>画面停留触发延迟 (秒)</span>
+                  <input id="cfg-screen-dwell" type="number" min="1" max="30" />
+                </label>
+                <label class="field">
+                  <span>同窗口最小扫描间隔 (秒)</span>
+                  <input id="cfg-screen-min-interval" type="number" min="5" max="600" />
+                </label>
+              </div>
+
+              <label class="field">
+                <span>自定义高优关注关键词 (逗号分隔，本地 0 Token 优先触发)</span>
+                <input id="cfg-screen-extra-keywords" type="text" placeholder="例如：RTX 5090, 开放公测, 二开抢票, 体检报告（留空仅使用内置词库）" />
+              </label>
+
+              <label class="switch-row">
+                <div>
+                  <div class="switch-title">全屏时自动暂停识屏（玩游戏 / 看全屏视频 / 演示防打扰）</div>
+                  <div class="switch-sub">检测到全屏独占或无标题栏全屏窗口时跳过截屏与 OCR，普通最大化浏览器/聊天窗口不受影响</div>
+                </div>
+                <input id="cfg-screen-pause-fullscreen" type="checkbox" />
+              </label>
+
+              <label class="switch-row">
+                <div>
+                  <div class="switch-title">聊天软件自动忽略左侧会话列表（减少跨会话误识别并提速 OCR）</div>
+                  <div class="switch-sub">扫描 QQ/微信/钉钉/飞书等宽窗口时裁掉左侧 28% 会话栏，避免左侧未读红点或旧会话串干扰当前聊天内容</div>
+                </div>
+                <input id="cfg-screen-crop-chat-sidebar" type="checkbox" />
+              </label>
+
+              <label class="switch-row">
+                <div>
+                  <div class="switch-title">浏览器已装伴侣扩展时自动退让（优先读取纯净网页文本）</div>
+                  <div class="switch-sub">检测到浏览器伴侣扩展在线（2 分钟内有活跃）时自动跳过浏览器识屏，避免重复触发与 OCR 噪音；未装扩展时仍自动裁剪浏览器的标签栏与地址栏做识屏</div>
+                </div>
+                <input id="cfg-screen-defer-to-extension" type="checkbox" />
+              </label>
+
+              <div class="companion-ext-box" id="companion-ext-panel">
+                <div class="companion-ext-head">
+                  <div class="companion-ext-title-wrap">
+                    <span class="companion-ext-title">浏览器伴侣扩展安装向导</span>
+                    <span class="companion-ext-badge is-idle" id="companion-ext-badge">检测中</span>
+                  </div>
+                  <div class="companion-ext-status" id="companion-ext-status">
+                    正在准备内置扩展文件并同步端口与鉴权参数...
+                  </div>
+                </div>
+                <div class="companion-ext-actions" id="companion-ext-actions">
+                  <button type="button" class="btn-primary btn-compact" id="btn-install-ext-primary">一键安装伴侣扩展</button>
+                  <button type="button" class="btn-secondary btn-compact" id="btn-install-ext-secondary" hidden>安装到 Edge</button>
+                  <button type="button" class="btn-ghost btn-compact" id="btn-copy-ext-path">复制路径</button>
+                  <button type="button" class="btn-ghost btn-compact" id="btn-open-ext-dir">打开目录</button>
+                  <button type="button" class="btn-ghost btn-compact" id="btn-refresh-ext-status">刷新状态</button>
+                </div>
+                <div class="companion-ext-guide" id="companion-ext-guide" hidden></div>
+              </div>
+
+              <div class="field">
+                <span>进程过滤策略</span>
+                <div class="segmented" id="screen-filter-mode-segmented">
+                  <button type="button" class="seg-btn is-active" data-mode="whitelist">白名单模式（仅监听指定软件）</button>
+                  <button type="button" class="seg-btn" data-mode="blacklist">黑名单模式（监听全部，排除指定软件）</button>
+                </div>
+                <span class="field-hint" id="screen-filter-mode-hint">隐私安全优先：只扫描微信、QQ、浏览器、AI 等常用软件，其他程序零截屏</span>
+              </div>
+
+              <div class="field">
+                <div class="section-bar">
+                  <span id="screen-apps-label">监听进程白名单 (0)</span>
+                  <div class="inline-actions">
+                    <button type="button" class="btn-chip" id="btn-pick-open-apps">+ 从当前窗口选择</button>
+                    <button type="button" class="btn-ghost btn-compact" id="btn-reset-screen-apps">恢复默认</button>
+                  </div>
+                </div>
+                <div class="app-chips-box" id="screen-apps-chips"></div>
+                <div class="input-with-btn">
+                  <input id="screen-app-add-input" type="text" placeholder="输入进程名如 notion.exe（支持逗号批量粘贴）后回车或点添加" />
+                  <button type="button" class="btn-secondary" id="btn-add-screen-app">添加</button>
+                </div>
+                <input id="cfg-screen-apps" type="hidden" />
+              </div>
+
+              <div class="model-picker-panel" id="open-apps-picker" hidden>
+                <div class="model-picker-toolbar">
+                  <span class="card-label">当前桌面运行中的应用窗口（点击勾选加入/移出）</span>
+                  <button type="button" class="btn-ghost" id="btn-refresh-open-apps">刷新列表</button>
+                  <button type="button" class="btn-ghost" id="btn-close-open-apps">收起</button>
+                </div>
+                <div class="model-picker-list open-apps-list" id="open-apps-list"></div>
+              </div>
+
+              <label class="field">
+                <span>隐私窗口标题黑名单 (逗号分隔，命中则绝不截屏)</span>
+                <textarea id="cfg-screen-ignored-titles" rows="2" placeholder="密码, password, 银行, bank, 支付, 无痕, inprivate, incognito, 登录, 验证码"></textarea>
+              </label>
+
+              <label class="field">
+                <span>屏蔽来源（域名 / 进程名 / 窗口标题，逗号分隔，绝不匹配正文）</span>
+                <textarea id="cfg-screen-blocked-sources" rows="2" placeholder="例如：bilibili.com, youtube.com, Code.exe, 闲聊水群"></textarea>
+              </label>
+
+              <div class="inline-actions">
+                <button type="button" class="btn-secondary" id="btn-test-screen-scan">立即测试识别身后窗口</button>
+                <span class="inline-feedback" id="v2-screen-test-result"></span>
+              </div>
+            </div>
+
+            <div class="card form-grid">
+              <span class="card-label">剪贴板意图哨兵</span>
+
+              <label class="switch-row">
+                <div>
+                  <div class="switch-title">开启剪贴板意图哨兵</div>
+                  <div class="switch-sub">无变化时不读取剪贴板，先本地正则/敏感词 0 Token 初筛再判断是否建议盯梢</div>
+                </div>
+                <input id="cfg-clipboard-enabled" type="checkbox" />
+              </label>
+
+              <label class="switch-row">
+                <div>
+                  <div class="switch-title">剪贴板截图/海报自动离线 OCR 识别</div>
+                  <div class="switch-sub">支持 Win+Shift+S 截图及微信/QQ 复制的活动海报、会议议程图自动识字设提醒（胶囊内 Ctrl+V 亦可直接贴图）</div>
+                </div>
+                <input id="cfg-clipboard-image-ocr" type="checkbox" />
+              </label>
+
+              <div class="field-row-2">
+                <label class="field">
+                  <span>剪贴板序列号轮询 (ms)</span>
+                  <input id="cfg-clipboard-poll" type="number" min="500" max="60000" step="100" />
+                </label>
+                <label class="field">
+                  <span>敏感忽略关键词 (逗号分隔，命中则跳过)</span>
+                  <input id="cfg-ignored-keywords" type="text" placeholder="password, BEGIN PRIVATE KEY, sk-" />
+                </label>
+              </div>
+            </div>
+
+            <div class="card form-grid">
+              <div class="section-bar">
+                <span class="card-label">本地无感接入服务 (仅限本机回环)</span>
+                <span class="field-hint" id="v2-ingest-status">加载状态中...</span>
+              </div>
+
+              <label class="switch-row">
+                <div>
+                  <div class="switch-title">启用本地 HTTP 无感接入 (127.0.0.1)</div>
+                  <div class="switch-sub">供外部 AI 助手、自动化脚本与浏览器伴侣插件推送轻建议（修改端口/开关后需重启生效）</div>
+                </div>
+                <input id="cfg-ingest-enabled" type="checkbox" />
+              </label>
+
+              <div class="field-row-2">
+                <label class="field">
+                  <span>监听端口 (1024~65535)</span>
+                  <input id="cfg-ingest-port" type="number" min="1024" max="65535" />
+                </label>
+                <div class="field">
+                  <span>鉴权 Token (X-Capsule-Token，默认自动生成并同步至扩展)</span>
+                  <div class="input-with-btn">
+                    <input id="cfg-ingest-token" type="text" placeholder="启动时自动生成 32 位随机 Token" />
+                    <button type="button" class="btn-secondary btn-compact" id="btn-regenerate-ingest-token">随机生成</button>
+                  </div>
+                </div>
+              </div>
+
+              <label class="field">
+                <span>给外部 AI 助手 / 脚本的接入 Prompt 模板</span>
+                <textarea id="v2-harness-prompt" rows="6" readonly></textarea>
+              </label>
+              <div class="inline-actions">
+                <button type="button" class="btn-secondary" id="btn-copy-harness-prompt">复制接入提示词</button>
+              </div>
+            </div>
+
+            <div class="v2-group-title">三、API 成本、监控配额与防打扰</div>
+
+            <div class="card form-grid">
+              <span class="card-label">AI 成本护栏与条件监控配额</span>
+
+              <div class="field-row-2">
+                <label class="field">
+                  <span>被动 AI 最小间隔 (秒，0~3600)</span>
+                  <input id="cfg-passive-llm-cooldown" type="number" min="0" max="3600" />
+                </label>
+                <label class="field">
+                  <span>每日被动 AI 上限（0 = 纯本地 0 Token）</span>
+                  <input id="cfg-passive-llm-limit" type="number" min="0" max="200" />
+                </label>
+              </div>
+
+              <div class="field-row-2">
+                <label class="field">
+                  <span>定向网页默认巡检间隔 (小时)</span>
+                  <input id="cfg-watch-interval" type="number" min="1" max="168" />
+                </label>
+                <label class="field">
+                  <span>定向网页监听有效期 (天)</span>
+                  <input id="cfg-watch-ttl" type="number" min="1" max="365" />
+                </label>
+              </div>
+
+              <div class="field-row-2">
+                <label class="field">
+                  <span>全网搜索 (AgentSearch) 上限 (条)</span>
+                  <input id="cfg-max-agent-watches" type="number" min="0" max="20" />
+                </label>
+                <label class="field">
+                  <span>全网搜索默认巡检间隔 (小时)</span>
+                  <input id="cfg-agent-watch-interval" type="number" min="6" max="168" />
+                </label>
+              </div>
+
+              <div class="field-row-2">
+                <label class="field">
+                  <span>全网搜索监听有效期 (天)</span>
+                  <input id="cfg-agent-watch-ttl" type="number" min="1" max="180" />
+                </label>
+                <label class="field">
+                  <span>达标置信度阈值 (0.1~1.0)</span>
+                  <input id="cfg-watch-threshold" type="number" min="0.1" max="1.0" step="0.05" />
+                </label>
+              </div>
+
+              <label class="field">
+                <span>高级全网搜索命令模板（选填，留空仅用内置网页监测）</span>
+                <input id="cfg-agent-search-cmd" type="text" placeholder="可选：自定义本地命令行工具，如 your-cli --prompt {prompt}" />
+              </label>
+            </div>
+
+            <div class="card form-grid">
+              <div class="section-bar">
+                <span class="card-label">防打扰与疲劳控制</span>
+                <button type="button" class="btn-ghost" id="btn-unmute-all">解除全部静默</button>
+              </div>
+
+              <label class="switch-row">
+                <div>
+                  <div class="switch-title">勿扰模式（暂停弹出无感轻建议）</div>
+                  <div class="switch-sub">开启后暂停所有被动建议打扰，已设定的硬性定时与倒计时不受影响</div>
+                </div>
+                <input id="cfg-dnd-mode" type="checkbox" />
+              </label>
+
+              <div class="field-row-2">
+                <label class="field">
+                  <span>轻建议自动收起 (ms)</span>
+                  <input id="cfg-suggest-hide-ms" type="number" min="2000" max="30000" step="500" />
+                </label>
+                <label class="field">
+                  <span>同主题去重冷却 (小时)</span>
+                  <input id="cfg-dedup-hours" type="number" min="1" max="720" />
+                </label>
+              </div>
+
+              <div class="field-row-2">
+                <label class="field">
+                  <span>每日建议上限</span>
+                  <input id="cfg-daily-quota" type="number" min="1" max="50" />
+                </label>
+                <label class="field">
+                  <span>连续忽略自动静默次数</span>
+                  <input id="cfg-mute-ignores" type="number" min="1" max="20" />
+                </label>
+              </div>
+
+              <div class="storage-summary" id="v2-fatigue-status">正在读取防打扰运行状态...</div>
+              <div class="app-chips-box" id="v2-fatigue-source-chips" hidden></div>
+            </div>
+
+            <div class="card form-grid">
+              <div class="section-bar">
+                <span class="card-label">提醒送达、强提醒与防打扰</span>
+                <span class="field-hint">控制免打扰时段、全屏延后、会议强提醒复响与直达动作时机</span>
+              </div>
+
+              <label class="switch-row">
+                <div>
+                  <div class="switch-title">启用夜间 / 休息免打扰时段</div>
+                  <div class="switch-sub">免打扰期间仅放行「强提醒」，普通/轻提醒自动延后到补报箱，支持跨夜时段</div>
+                </div>
+                <input id="cfg-quiet-enabled" type="checkbox" />
+              </label>
+
+              <div class="field-row-2">
+                <label class="field">
+                  <span>免打扰开始时间</span>
+                  <input id="cfg-quiet-start" type="time" value="23:00" />
+                </label>
+                <label class="field">
+                  <span>免打扰结束时间</span>
+                  <input id="cfg-quiet-end" type="time" value="08:00" />
+                </label>
+              </div>
+
+              <label class="switch-row">
+                <div>
+                  <div class="switch-title">全屏应用 / 演示期间自动延后普通提醒</div>
+                  <div class="switch-sub">检测到全屏投屏、视频会议共享或全屏游戏时，非强提醒延后至补报箱</div>
+                </div>
+                <input id="cfg-defer-fullscreen" type="checkbox" />
+              </label>
+
+              <label class="switch-row">
+                <div>
+                  <div class="switch-title">强提醒未确认自动周期复响</div>
+                  <div class="switch-sub">重要会议与强提醒弹出后若未点「知道了」，按设定间隔重复双音提示</div>
+                </div>
+                <input id="cfg-urgent-nag-enabled" type="checkbox" />
+              </label>
+
+              <label class="switch-row">
+                <div>
+                  <div class="switch-title">离座归来主动汇总未读提醒</div>
+                  <div class="switch-sub">离开电脑 ≥5 分钟后重新操作键鼠时，若补报箱有未读提醒，无焦点轻弹欢迎回来摘要</div>
+                </div>
+                <input id="cfg-afk-return-digest" type="checkbox" />
+              </label>
+
+              <div class="field-row-3">
+                <label class="field">
+                  <span>复响间隔 (秒)</span>
+                  <input id="cfg-urgent-nag-secs" type="number" min="15" max="600" value="45" />
+                </label>
+                <label class="field">
+                  <span>最多复响次数</span>
+                  <input id="cfg-urgent-nag-max" type="number" min="0" max="10" value="3" />
+                </label>
+                <label class="field">
+                  <span>打开动作时机 (open)</span>
+                  <select id="cfg-open-action-mode">
+                    <option value="auto">到点自动打开链接/应用</option>
+                    <option value="alert_button">仅弹窗展示「打开」按钮</option>
+                  </select>
+                </label>
+              </div>
+            </div>
+
+            <div class="card form-grid">
+              <div class="section-bar">
+                <span class="card-label">手机端同步推送（Webhook · 可选）</span>
+                <span class="field-hint">到点提醒时异步转发到手机，不阻塞桌面弹窗</span>
+              </div>
+
+              <label class="switch-row">
+                <div>
+                  <div class="switch-title">启用手机端 Webhook 同步提醒</div>
+                  <div class="switch-sub">支持 Bark (iOS)、飞书、钉钉、企业微信或通用 JSON 网关（5 秒超时异步发送）</div>
+                </div>
+                <input id="cfg-webhook-enabled" type="checkbox" />
+              </label>
+
+              <label class="switch-row">
+                <div>
+                  <div class="switch-title">仅离座时推送至手机</div>
+                  <div class="switch-sub">最近 1 分钟内电脑前有键鼠操作时不打扰手机，离座 60 秒后自动转发</div>
+                </div>
+                <input id="cfg-webhook-only-afk" type="checkbox" />
+              </label>
+
+              <div class="field-row-2">
+                <label class="field">
+                  <span>推送通道预设</span>
+                  <select id="cfg-webhook-preset">
+                    <option value="generic">通用 JSON (POST)</option>
+                    <option value="bark">Bark (iOS 推送)</option>
+                    <option value="feishu">飞书机器人</option>
+                    <option value="dingtalk">钉钉机器人</option>
+                    <option value="wecom">企业微信机器人</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>可选鉴权密钥 / Bearer Token</span>
+                  <input id="cfg-webhook-secret" type="password" placeholder="留空则不发送密钥请求头" />
+                </label>
+              </div>
+
+              <label class="field">
+                <span>目标 Webhook URL</span>
+                <input id="cfg-webhook-url" type="text" placeholder="例如：https://api.day.app/<your-key> 或群机器人 Webhook" />
+              </label>
+
+              <div class="inline-actions">
+                <button type="button" class="btn-secondary" id="btn-test-webhook">发送测试推送</button>
+                <span class="inline-feedback" id="webhook-test-result"></span>
+              </div>
+            </div>
+          </section>
+
+          <!-- 7. 日历与日程工作台 -->
+          <section class="tab-panel" id="tab-calendar" hidden>
+            <header class="panel-header">
+              <h1>日历与日程工作台</h1>
+              <p>直观呈现每日待触发提醒、法定休/班日、双提醒组与全链路溯源，支持行内澄清模糊时间及 .ics 导入导出。</p>
+            </header>
+
+            <div class="card">
+              <div class="cal-toolbar">
+                <div class="inline-actions">
+                  <button type="button" class="btn-ghost btn-xs" id="btn-cal-prev">上月</button>
+                  <strong class="cal-month-label" id="cal-month-label">2026 年 11 月</strong>
+                  <button type="button" class="btn-ghost btn-xs" id="btn-cal-next">下月</button>
+                  <button type="button" class="btn-secondary btn-xs" id="btn-cal-today">回到今天</button>
+                </div>
+                <div class="cal-toolbar-right">
+                  <button type="button" class="btn-ghost btn-xs" id="btn-cal-import-ics">导入 .ics</button>
+                  <button type="button" class="btn-ghost btn-xs" id="btn-cal-export-ics">导出 .ics</button>
+                  <select id="cal-filter-type" class="cal-filter-select" aria-label="按类型筛选日程">
+                    <option value="all">全部类型</option>
+                    <option value="once">单次定时</option>
+                    <option value="cron">循环规律</option>
+                    <option value="interval">间隔循环</option>
+                    <option value="watch">条件监控</option>
+                    <option value="pending_confirm">待确认/待澄清</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="cal-weekdays">
+                <span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span><span>日</span>
+              </div>
+              <div class="cal-grid" id="cal-grid"></div>
+            </div>
+
+            <div class="card cal-day-panel" id="cal-day-panel">
+              <div class="section-bar">
+                <span class="card-label" id="cal-selected-date-label">选中日期日程</span>
+                <span class="field-hint" id="cal-day-count">0 项</span>
+              </div>
+
+              <ul class="cal-timeline" id="cal-day-list"></ul>
+
+              <div class="divider-line"></div>
+
+              <form class="cal-quick-add form-grid" id="cal-quick-add-form">
+                <div class="card-label">在当前选中日期新建提醒</div>
+                <div class="field-row-2">
+                  <label class="field">
+                    <span>提醒标题</span>
+                    <input id="cal-add-title" type="text" placeholder="例如：提交年度绩效材料" required />
+                  </label>
+                  <label class="field">
+                    <span>具体时间 (HH:MM)</span>
+                    <input id="cal-add-time" type="time" value="09:00" required />
+                  </label>
+                </div>
+                <label class="field">
+                  <span>弹窗提醒正文（可选，留空同标题）</span>
+                  <input id="cal-add-notify" type="text" placeholder="留空则默认使用提醒标题" />
+                </label>
+                <div class="inline-actions">
+                  <button type="submit" class="btn-primary btn-xs">添加到该日期</button>
+                  <span class="inline-feedback" id="cal-add-feedback"></span>
+                </div>
+              </form>
+            </div>
+          </section>
+
+          <!-- 8. 关于与诊断 -->
+          <section class="tab-panel" id="tab-about" hidden>
+            <header class="panel-header">
+              <h1>关于 Capsule Reminder 与运行诊断</h1>
+              <p>查看当前版本、热键与离线 OCR 环境状态，支持导出全自动脱敏诊断报告用于问题排查与反馈。</p>
+            </header>
+
+            <div class="card form-grid">
+              <div class="section-bar">
+                <div>
+                  <span class="card-label">Capsule Reminder</span>
+                  <span class="value-pill" id="about-version-pill">v1.0.0</span>
+                </div>
+                <button type="button" class="btn-ghost btn-xs" id="btn-refresh-diagnostics">刷新诊断</button>
+              </div>
+              <div class="storage-summary" id="about-diag-summary">正在读取运行环境诊断信息...</div>
+              <div class="inline-actions">
+                <button type="button" class="btn-primary" id="btn-export-diagnostics">导出脱敏诊断报告 (.json)</button>
+                <button type="button" class="btn-secondary" id="btn-copy-diag-summary">复制环境摘要</button>
+                <button type="button" class="btn-ghost" id="btn-replay-onboarding">重新查看首次上手引导</button>
+                <button type="button" class="btn-ghost" id="btn-about-open-ext">伴侣扩展目录与安装指引</button>
+              </div>
+              <span class="inline-feedback" id="about-diag-feedback"></span>
+            </div>
+
+            <div class="card form-grid">
+              <span class="card-label">安装、更新与安全说明</span>
+              <div class="storage-summary">
+                <div><b>1. Windows SmartScreen 首次拦截说明：</b>个人开源未购商业代码签名证书，首次运行安装包若出现「Windows 已保护你的电脑」，点「更多信息」→「仍要运行」即可。</div>
+                <div><b>2. 浏览器伴侣扩展（v0.2.4）：</b>位于应用数据目录 <code>companion-extension</code>，在 Edge / Chrome 扩展管理页开启「开发者模式」→「加载已解压的扩展程序」即可，默认自动绑定本地 Token。</div>
+                <div><b>3. 隐私承诺与版本升级：</b>所有任务、OCR 截图、剪贴板监听均纯本机处理；后续升级直接覆盖安装或解压新版本即可无缝继承 <code>%APPDATA%\capsule-reminder</code> 数据。</div>
+              </div>
+            </div>
+          </section>
+        </main>
+
+        <footer class="footer-bar">
+          <div class="footer-status" id="footer-status">配置已加载</div>
+          <div class="footer-actions">
+            <button type="button" class="btn-ghost" id="btn-reset-changes">重置更改</button>
+            <button type="button" class="btn-primary" id="btn-save-config">保存设置 (Ctrl+S)</button>
+          </div>
+        </footer>
+      </div>
+    </div>
+
+    <script type="module" src="./settings.js"></script>
+  </body>
+</html>

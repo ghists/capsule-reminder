@@ -1,0 +1,1700 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod backup;
+mod commands;
+mod companion_ext;
+mod config;
+mod countdown;
+mod executor;
+mod fatigue;
+mod history;
+mod holidays;
+mod ics;
+mod ingest_server;
+mod llm;
+mod local_parser;
+mod models;
+mod passive_rules;
+mod scheduler;
+mod sensors;
+mod skin;
+use tauri_plugin_notification::NotificationExt;
+mod storage;
+mod watcher;
+
+use crate::config::{resolve_app_data_dir, Config};
+use crate::models::SkinPayload;
+use crate::storage::{JsonTaskStore, TaskRepository};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::Duration;
+use tauri::menu::{CheckMenuItemBuilder, MenuBuilder, MenuItemBuilder, SubmenuBuilder};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{
+    AppHandle, Emitter, Manager, Monitor, PhysicalPosition, PhysicalSize, WebviewWindow,
+    WindowEvent,
+};
+use tauri_plugin_autostart::ManagerExt as AutostartManagerExt;
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
+
+pub const MAIN_TRAY_ID: &str = "main-tray";
+
+/// 应用全局共享状态
+pub struct AppState {
+    pub data_dir: PathBuf,
+    pub config: Arc<RwLock<Config>>,
+    pub store: Arc<dyn TaskRepository>,
+    pub active_hotkey: Arc<Mutex<Option<String>>>,
+    pub drag_offset: Arc<Mutex<Option<(f64, f64)>>>,
+    pub drag_seq: Arc<AtomicU64>,
+    pub window_mode: Arc<RwLock<String>>,
+    pub parse_cache: Arc<Mutex<llm::ParseCache>>,
+    pub parse_stats: Arc<Mutex<models::ParseStats>>,
+    pub history: Arc<history::HistoryStore>,
+    pub countdown: Arc<countdown::CountdownManager>,
+    pub fatigue: Arc<fatigue::FatigueEngine>,
+    pub missed_digest: Arc<scheduler::MissedDigestManager>,
+    /// 最近一次收到浏览器伴侣扩展心跳或上报的时间戳（Epoch ms），用于扩展在线状态显示
+    pub last_browser_ext_seen_ms: Arc<AtomicU64>,
+    /// 最近一次收到新版极速伴侣扩展（fast=true）心跳或上报的时间戳，用于桌面识屏安全退让
+    pub last_fast_browser_ext_seen_ms: Arc<AtomicU64>,
+    /// 最近一次收到新版极速伴侣扩展（fast=true）心跳或上报的当前浏览器页面标题，用于按标签页精准退让
+    pub last_fast_browser_ext_title: Arc<RwLock<String>>,
+    /// 事件驱动精准调度器唤醒信号（任务/配置/倒计时变更后立刻重新计算最近唤醒时刻）
+    pub scheduler_wake: Arc<tokio::sync::Notify>,
+    /// 全局热键注册警告/降级提示（为空表示用户指定热键已正常激活）
+    pub hotkey_warning: Arc<RwLock<Option<String>>>,
+}
+
+/// 解析当前生效的缓存与历史存储根目录
+pub fn current_storage_root(state: &AppState) -> PathBuf {
+    let custom = state
+        .config
+        .read()
+        .map(|c| c.system.storage_dir.clone())
+        .unwrap_or_default();
+    history::resolve_storage_root(&state.data_dir, &custom)
+}
+
+/// 根据贴边方向与垂直比例计算窗口左上角物理坐标，并保留上下安全边距避免溢出屏幕
+pub fn compute_dock_position(
+    mon_pos: (i32, i32),
+    mon_size: (u32, u32),
+    scale_factor: f64,
+    win_size: (u32, u32),
+    dock_edge: &str,
+    dock_y_ratio: f64,
+) -> (i32, i32) {
+    let (mx, my) = mon_pos;
+    let (mw, mh) = (mon_size.0 as i32, mon_size.1 as i32);
+    let (ww, wh) = (win_size.0 as i32, win_size.1 as i32);
+
+    let x = if dock_edge == "left" {
+        mx
+    } else {
+        mx + mw - ww
+    };
+
+    let ratio = if dock_y_ratio.is_finite() {
+        dock_y_ratio.clamp(0.05, 0.95)
+    } else {
+        0.5
+    };
+    let margin = (12.0 * scale_factor.max(1.0)).round() as i32;
+    let min_y = my + margin;
+    let max_y = (my + mh - wh - margin).max(min_y);
+    let desired_center_y = my as f64 + (mh as f64) * ratio;
+    let raw_y = (desired_center_y - (wh as f64) / 2.0).round() as i32;
+    let y = raw_y.clamp(min_y, max_y);
+
+    (x, y)
+}
+
+/// 根据当前窗口在显示器上的位置判定应吸附左/右边缘与新的垂直锚定比例
+pub fn compute_snap_result(
+    win_pos: (i32, i32),
+    win_size: (u32, u32),
+    mon_pos: (i32, i32),
+    mon_size: (u32, u32),
+) -> (&'static str, f64) {
+    let win_center_x = win_pos.0 as f64 + (win_size.0 as f64) / 2.0;
+    let win_center_y = win_pos.1 as f64 + (win_size.1 as f64) / 2.0;
+
+    let mon_mid_x = mon_pos.0 as f64 + (mon_size.0 as f64) / 2.0;
+    let edge = if win_center_x < mon_mid_x {
+        "left"
+    } else {
+        "right"
+    };
+
+    let mh = (mon_size.1 as f64).max(1.0);
+    let ratio = ((win_center_y - mon_pos.1 as f64) / mh).clamp(0.05, 0.95);
+    (edge, ratio)
+}
+
+fn find_monitor_at_point(window: &WebviewWindow, px: i32, py: i32) -> Option<Monitor> {
+    if let Ok(monitors) = window.available_monitors() {
+        for mon in monitors {
+            let pos = mon.position();
+            let size = mon.size();
+            if px >= pos.x
+                && px < pos.x + size.width as i32
+                && py >= pos.y
+                && py < pos.y + size.height as i32
+            {
+                return Some(mon);
+            }
+        }
+    }
+
+    window
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| window.primary_monitor().ok().flatten())
+        .or_else(|| {
+            window
+                .available_monitors()
+                .ok()
+                .and_then(|list| list.into_iter().next())
+        })
+}
+
+/// 根据悬浮窗坐标与屏幕边界计算安全不溢出的常驻悬浮位置
+pub fn compute_floating_position(
+    mon_pos: (i32, i32),
+    mon_size: (u32, u32),
+    scale_factor: f64,
+    win_size: (u32, u32),
+    dock_edge: &str,
+    dock_y_ratio: f64,
+    float_x: Option<i32>,
+    float_y: Option<i32>,
+) -> (i32, i32) {
+    let (mx, my) = mon_pos;
+    let (mw, mh) = (mon_size.0 as i32, mon_size.1 as i32);
+    let (ww, wh) = (win_size.0 as i32, win_size.1 as i32);
+
+    let margin = (8.0 * scale_factor.max(1.0)).round() as i32;
+    let min_x = mx + margin;
+    let max_x = (mx + mw - ww - margin).max(min_x);
+    let min_y = my + margin;
+    let max_y = (my + mh - wh - margin).max(min_y);
+
+    if let (Some(fx), Some(fy)) = (float_x, float_y) {
+        return (fx.clamp(min_x, max_x), fy.clamp(min_y, max_y));
+    }
+
+    let edge_inset = (16.0 * scale_factor.max(1.0)).round() as i32;
+    let default_x = if dock_edge == "left" {
+        mx + edge_inset
+    } else {
+        mx + mw - ww - edge_inset
+    };
+    let ratio = if dock_y_ratio.is_finite() {
+        dock_y_ratio.clamp(0.05, 0.95)
+    } else {
+        0.5
+    };
+    let desired_center_y = my as f64 + (mh as f64) * ratio;
+    let default_y = (desired_center_y - (wh as f64) / 2.0).round() as i32;
+
+    (default_x.clamp(min_x, max_x), default_y.clamp(min_y, max_y))
+}
+
+#[cfg(windows)]
+fn set_window_no_activate(window: &WebviewWindow, enable: bool) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongPtrW, SetWindowLongPtrW, GWL_EXSTYLE, WS_EX_NOACTIVATE,
+    };
+    if let Ok(hwnd) = window.hwnd() {
+        unsafe {
+            let hwnd_sys = hwnd.0 as windows_sys::Win32::Foundation::HWND;
+            let ex_style = GetWindowLongPtrW(hwnd_sys, GWL_EXSTYLE);
+            let next_style = if enable {
+                ex_style | (WS_EX_NOACTIVATE as isize)
+            } else {
+                ex_style & !(WS_EX_NOACTIVATE as isize)
+            };
+            if next_style != ex_style {
+                SetWindowLongPtrW(hwnd_sys, GWL_EXSTYLE, next_style);
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn set_window_no_activate(_window: &WebviewWindow, _enable: bool) {}
+
+#[cfg(windows)]
+fn show_window_no_activate(window: &WebviewWindow) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
+    };
+    if let Ok(hwnd) = window.hwnd() {
+        unsafe {
+            let hwnd_sys = hwnd.0 as windows_sys::Win32::Foundation::HWND;
+            SetWindowPos(
+                hwnd_sys,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+        }
+    } else {
+        let _ = window.show();
+        let _ = window.set_always_on_top(true);
+    }
+}
+
+#[cfg(not(windows))]
+fn show_window_no_activate(window: &WebviewWindow) {
+    let _ = window.show();
+    let _ = window.set_always_on_top(true);
+}
+
+/// 根据状态与模式动态调整胶囊窗口尺寸、位置与焦点策略
+pub fn apply_capsule_window_geometry_opts(
+    app: &AppHandle,
+    mode: &str,
+    desired_height: Option<f64>,
+    focus_override: Option<bool>,
+) -> Result<(), String> {
+    let window = app
+        .get_webview_window("main")
+        .ok_or_else(|| "未找到主胶囊窗口".to_string())?;
+
+    let state = app.state::<AppState>();
+    state.drag_seq.fetch_add(1, Ordering::SeqCst);
+
+    let ui_cfg = {
+        let guard = state
+            .config
+            .read()
+            .map_err(|_| "读取配置锁失败".to_string())?;
+        guard.ui.clone()
+    };
+
+    // 常驻悬浮窗模式下拦截多余 idle 收缩，映射回常驻主态
+    let effective_mode = if ui_cfg.floating_mode && mode == "idle" {
+        if ui_cfg.countdown_mode {
+            "countdown"
+        } else {
+            "expand"
+        }
+    } else {
+        mode
+    };
+
+    if let Ok(mut mode_guard) = state.window_mode.write() {
+        *mode_guard = effective_mode.to_string();
+    }
+
+    let monitor = if ui_cfg.floating_mode {
+        if let (Some(fx), Some(fy)) = (ui_cfg.float_x, ui_cfg.float_y) {
+            find_monitor_at_point(&window, fx, fy)
+        } else {
+            None
+        }
+    } else {
+        None
+    }
+    .or_else(|| window.current_monitor().ok().flatten())
+    .or_else(|| window.primary_monitor().ok().flatten())
+    .or_else(|| {
+        window
+            .available_monitors()
+            .ok()
+            .and_then(|list| list.into_iter().next())
+    });
+
+    let scale = ui_cfg.ui_scale.clamp(0.70, 1.50);
+    let minimal_ct = ui_cfg.floating_mode && ui_cfg.click_through;
+
+    let (logical_w, logical_h) = match effective_mode {
+        "expand" => {
+            if minimal_ct {
+                (
+                    260.0 * scale,
+                    desired_height
+                        .unwrap_or(96.0 * scale)
+                        .clamp(54.0 * scale, 420.0 * scale),
+                )
+            } else {
+                (
+                    344.0 * scale,
+                    desired_height
+                        .unwrap_or(340.0 * scale)
+                        .clamp(200.0 * scale, 660.0 * scale),
+                )
+            }
+        }
+        "countdown" => {
+            if minimal_ct {
+                (
+                    228.0 * scale,
+                    desired_height
+                        .unwrap_or(92.0 * scale)
+                        .clamp(64.0 * scale, 220.0 * scale),
+                )
+            } else {
+                (
+                    316.0 * scale,
+                    desired_height
+                        .unwrap_or(246.0 * scale)
+                        .clamp(170.0 * scale, 460.0 * scale),
+                )
+            }
+        }
+        "alert" => (
+            344.0 * scale,
+            desired_height
+                .unwrap_or(246.0 * scale)
+                .clamp(180.0 * scale, 480.0 * scale),
+        ),
+        "launch" => (
+            344.0 * scale,
+            desired_height
+                .unwrap_or(146.0 * scale)
+                .clamp(104.0 * scale, 300.0 * scale),
+        ),
+        "suggest" => (
+            288.0 * scale,
+            desired_height
+                .unwrap_or(178.0 * scale)
+                .clamp(132.0 * scale, 380.0 * scale),
+        ),
+        "toast" => (
+            312.0 * scale,
+            desired_height
+                .unwrap_or(114.0 * scale)
+                .clamp(84.0 * scale, 300.0 * scale),
+        ),
+        _ => (8.0, 96.0),
+    };
+
+    if let Some(mon) = monitor {
+        let sf = mon.scale_factor();
+        let m_pos = mon.position();
+        let m_size = mon.size();
+
+        let pw_cap = m_size.width.saturating_sub(32).max(6);
+        let ph_cap = m_size.height.saturating_sub(32).max(40);
+        let pw = ((logical_w * sf).round().max(6.0) as u32).min(pw_cap);
+        let ph = ((logical_h * sf).round().max(40.0) as u32).min(ph_cap);
+
+        let (x, y) = if ui_cfg.floating_mode && effective_mode != "idle" {
+            compute_floating_position(
+                (m_pos.x, m_pos.y),
+                (m_size.width, m_size.height),
+                sf,
+                (pw, ph),
+                &ui_cfg.dock_edge,
+                ui_cfg.dock_y_ratio,
+                ui_cfg.float_x,
+                ui_cfg.float_y,
+            )
+        } else {
+            compute_dock_position(
+                (m_pos.x, m_pos.y),
+                (m_size.width, m_size.height),
+                sf,
+                (pw, ph),
+                &ui_cfg.dock_edge,
+                ui_cfg.dock_y_ratio,
+            )
+        };
+
+        window
+            .set_size(PhysicalSize::new(pw, ph))
+            .map_err(|e| format!("调整窗口尺寸失败: {e}"))?;
+        window
+            .set_position(PhysicalPosition::new(x, y))
+            .map_err(|e| format!("调整窗口位置失败: {e}"))?;
+    } else {
+        window
+            .set_size(tauri::LogicalSize::new(logical_w, logical_h))
+            .map_err(|e| format!("调整窗口逻辑尺寸失败: {e}"))?;
+    }
+
+    if effective_mode == "suggest"
+        || effective_mode == "toast"
+        || effective_mode == "alert"
+        || effective_mode == "launch"
+    {
+        // 到期弹窗/建议/轻提示即便处于悬浮穿透模式也必须临时可点击，且禁止抢占前台焦点
+        let _ = window.set_ignore_cursor_events(false);
+        set_window_no_activate(&window, true);
+        show_window_no_activate(&window);
+    } else if ui_cfg.floating_mode {
+        set_window_no_activate(&window, false);
+        if focus_override == Some(true) && !ui_cfg.click_through {
+            let _ = window.set_ignore_cursor_events(false);
+            let _ = window.show();
+            let _ = window.set_always_on_top(true);
+            let _ = window.set_focus();
+        } else {
+            let _ = window.set_ignore_cursor_events(ui_cfg.click_through);
+            show_window_no_activate(&window);
+        }
+    } else {
+        let _ = window.set_ignore_cursor_events(false);
+        match effective_mode {
+            "expand" | "countdown" => {
+                set_window_no_activate(&window, false);
+                if focus_override != Some(false) {
+                    let _ = window.show();
+                    let _ = window.set_always_on_top(true);
+                    let _ = window.set_focus();
+                } else {
+                    show_window_no_activate(&window);
+                }
+            }
+            _ => {
+                set_window_no_activate(&window, false);
+                let _ = window.set_always_on_top(true);
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// 根据状态与贴边方向动态调整胶囊窗口物理尺寸和屏幕边缘位置
+pub fn apply_capsule_window_geometry(
+    app: &AppHandle,
+    mode: &str,
+    desired_height: Option<f64>,
+) -> Result<(), String> {
+    apply_capsule_window_geometry_opts(app, mode, desired_height, None)
+}
+
+/// 开始手动拖动：记录光标相对窗口左上角的物理偏移，中止正在进行的磁吸动画
+pub fn begin_capsule_drag(app: &AppHandle) -> Result<(), String> {
+    let window = app
+        .get_webview_window("main")
+        .ok_or_else(|| "未找到主胶囊窗口".to_string())?;
+    let state = app.state::<AppState>();
+    state.drag_seq.fetch_add(1, Ordering::SeqCst);
+
+    let cursor = window
+        .cursor_position()
+        .map_err(|e| format!("读取鼠标坐标失败: {e}"))?;
+    let win_pos = window
+        .outer_position()
+        .map_err(|e| format!("读取窗口位置失败: {e}"))?;
+
+    let mut guard = state
+        .drag_offset
+        .lock()
+        .map_err(|_| "获取拖动状态锁失败".to_string())?;
+    *guard = Some((cursor.x - win_pos.x as f64, cursor.y - win_pos.y as f64));
+    Ok(())
+}
+
+/// 拖动过程中实时更新窗口位置
+pub fn update_capsule_drag(app: &AppHandle) -> Result<(), String> {
+    let window = app
+        .get_webview_window("main")
+        .ok_or_else(|| "未找到主胶囊窗口".to_string())?;
+    let state = app.state::<AppState>();
+
+    let offset = {
+        let guard = state
+            .drag_offset
+            .lock()
+            .map_err(|_| "获取拖动状态锁失败".to_string())?;
+        *guard
+    };
+    let Some((dx, dy)) = offset else {
+        return Ok(());
+    };
+
+    let cursor = window
+        .cursor_position()
+        .map_err(|e| format!("读取鼠标坐标失败: {e}"))?;
+    let win_size = window
+        .outer_size()
+        .map_err(|e| format!("读取窗口尺寸失败: {e}"))?;
+
+    let is_floating = state
+        .config
+        .read()
+        .map(|c| c.ui.floating_mode)
+        .unwrap_or(false);
+
+    let mut target_x = (cursor.x - dx).round() as i32;
+    let mut target_y = (cursor.y - dy).round() as i32;
+
+    if let Some(mon) = find_monitor_at_point(&window, cursor.x.round() as i32, cursor.y.round() as i32)
+    {
+        let m_pos = mon.position();
+        let m_size = mon.size();
+        if is_floating {
+            let min_x = m_pos.x;
+            let max_x = (m_pos.x + m_size.width as i32 - win_size.width as i32).max(min_x);
+            target_x = target_x.clamp(min_x, max_x);
+        }
+        let min_y = m_pos.y;
+        let max_y = (m_pos.y + m_size.height as i32 - win_size.height as i32).max(min_y);
+        target_y = target_y.clamp(min_y, max_y);
+    }
+
+    window
+        .set_position(PhysicalPosition::new(target_x, target_y))
+        .map_err(|e| format!("更新窗口位置失败: {e}"))?;
+    Ok(())
+}
+
+/// 结束拖动：悬浮窗模式记忆自由坐标不贴边吸附；贴边模式自动吸附左右边缘并播放补间动画
+pub async fn end_capsule_drag(app: &AppHandle) -> Result<Config, String> {
+    let window = app
+        .get_webview_window("main")
+        .ok_or_else(|| "未找到主胶囊窗口".to_string())?;
+    let state = app.state::<AppState>();
+
+    if let Ok(mut guard) = state.drag_offset.lock() {
+        *guard = None;
+    }
+
+    let seq = state.drag_seq.fetch_add(1, Ordering::SeqCst) + 1;
+
+    let win_pos = window
+        .outer_position()
+        .map_err(|e| format!("读取窗口位置失败: {e}"))?;
+    let win_size = window
+        .outer_size()
+        .map_err(|e| format!("读取窗口尺寸失败: {e}"))?;
+
+    let is_floating = state
+        .config
+        .read()
+        .map(|c| c.ui.floating_mode)
+        .unwrap_or(false);
+
+    let center_x = win_pos.x + (win_size.width as i32) / 2;
+    let center_y = win_pos.y + (win_size.height as i32) / 2;
+    let monitor = find_monitor_at_point(&window, center_x, center_y);
+
+    if is_floating {
+        let (clamped_x, clamped_y) = if let Some(mon) = monitor {
+            let m_pos = mon.position();
+            let m_size = mon.size();
+            let sf = mon.scale_factor();
+            let margin = (8.0 * sf.max(1.0)).round() as i32;
+            let min_x = m_pos.x + margin;
+            let max_x = (m_pos.x + m_size.width as i32 - win_size.width as i32 - margin).max(min_x);
+            let min_y = m_pos.y + margin;
+            let max_y =
+                (m_pos.y + m_size.height as i32 - win_size.height as i32 - margin).max(min_y);
+            (win_pos.x.clamp(min_x, max_x), win_pos.y.clamp(min_y, max_y))
+        } else {
+            (win_pos.x, win_pos.y)
+        };
+
+        let _ = window.set_position(PhysicalPosition::new(clamped_x, clamped_y));
+
+        let updated_cfg = {
+            let mut guard = state
+                .config
+                .write()
+                .map_err(|_| "写入配置锁失败".to_string())?;
+            guard.ui.float_x = Some(clamped_x);
+            guard.ui.float_y = Some(clamped_y);
+            guard.validate()?;
+            guard.clone()
+        };
+
+        if let Err(e) = storage::save_config(&state.data_dir, &updated_cfg) {
+            eprintln!("[drag] 保存悬浮窗位置失败: {e}");
+        }
+        let _ = app.emit("capsule://config-changed", &updated_cfg);
+        return Ok(updated_cfg);
+    }
+
+    let (new_edge, new_y_ratio, target_pos) = if let Some(mon) = monitor {
+        let m_pos = mon.position();
+        let m_size = mon.size();
+        let sf = mon.scale_factor();
+        let (edge, ratio) = compute_snap_result(
+            (win_pos.x, win_pos.y),
+            (win_size.width, win_size.height),
+            (m_pos.x, m_pos.y),
+            (m_size.width, m_size.height),
+        );
+        let target = compute_dock_position(
+            (m_pos.x, m_pos.y),
+            (m_size.width, m_size.height),
+            sf,
+            (win_size.width, win_size.height),
+            edge,
+            ratio,
+        );
+        (edge.to_string(), ratio, Some(target))
+    } else {
+        let cfg_guard = state
+            .config
+            .read()
+            .map_err(|_| "读取配置锁失败".to_string())?;
+        (
+            cfg_guard.ui.dock_edge.clone(),
+            cfg_guard.ui.dock_y_ratio,
+            None,
+        )
+    };
+
+    let updated_cfg = {
+        let mut guard = state
+            .config
+            .write()
+            .map_err(|_| "写入配置锁失败".to_string())?;
+        guard.ui.dock_edge = new_edge;
+        guard.ui.dock_y_ratio = new_y_ratio;
+        guard.validate()?;
+        guard.clone()
+    };
+
+    if let Err(e) = storage::save_config(&state.data_dir, &updated_cfg) {
+        eprintln!("[drag] 保存贴边位置配置失败: {e}");
+    }
+
+    if let Some((tx, ty)) = target_pos {
+        let start_x = win_pos.x as f64;
+        let start_y = win_pos.y as f64;
+        let end_x = tx as f64;
+        let end_y = ty as f64;
+
+        let steps = 10u32;
+        for step in 1..=steps {
+            if state.drag_seq.load(Ordering::SeqCst) != seq {
+                break;
+            }
+            let t = f64::from(step) / f64::from(steps);
+            let ease = 1.0 - (1.0 - t).powi(3);
+            let cur_x = (start_x + (end_x - start_x) * ease).round() as i32;
+            let cur_y = (start_y + (end_y - start_y) * ease).round() as i32;
+            let _ = window.set_position(PhysicalPosition::new(cur_x, cur_y));
+            if step < steps {
+                tokio::time::sleep(Duration::from_millis(15)).await;
+            }
+        }
+    }
+
+    let _ = app.emit("capsule://config-changed", &updated_cfg);
+    Ok(updated_cfg)
+}
+
+/// 切换常驻悬浮窗模式（不自动收起且不抢占前台焦点）
+pub fn apply_floating_mode(app: &AppHandle, enabled: bool) -> Result<Config, String> {
+    let state = app.state::<AppState>();
+    let updated_cfg = {
+        let mut guard = state
+            .config
+            .write()
+            .map_err(|_| "写入配置锁失败".to_string())?;
+        guard.ui.floating_mode = enabled;
+        if !enabled {
+            guard.ui.click_through = false;
+        }
+        guard.validate()?;
+        guard.clone()
+    };
+
+    storage::save_config(&state.data_dir, &updated_cfg)?;
+
+    let target_mode = if enabled {
+        if updated_cfg.ui.countdown_mode {
+            "countdown"
+        } else {
+            "expand"
+        }
+    } else {
+        "idle"
+    };
+    let _ = apply_capsule_window_geometry_opts(app, target_mode, None, Some(false));
+    let _ = rebuild_tray_menu(app);
+    let _ = app.emit("capsule://config-changed", &updated_cfg);
+    Ok(updated_cfg)
+}
+
+/// 切换悬浮窗鼠标穿透模式（使点击穿透到底层应用，不影响前台操作）
+pub fn apply_click_through(app: &AppHandle, enabled: bool) -> Result<Config, String> {
+    let state = app.state::<AppState>();
+    let is_floating = state
+        .config
+        .read()
+        .map_err(|_| "读取配置锁失败".to_string())?
+        .ui
+        .floating_mode;
+
+    if enabled && !is_floating {
+        return Err("请先开启「常驻悬浮窗模式」后再启用鼠标穿透".to_string());
+    }
+
+    if let Some(win) = app.get_webview_window("main") {
+        win.set_ignore_cursor_events(enabled)
+            .map_err(|e| format!("设置鼠标穿透失败: {e}"))?;
+    }
+
+    let updated_cfg = {
+        let mut guard = state
+            .config
+            .write()
+            .map_err(|_| "写入配置锁失败".to_string())?;
+        guard.ui.click_through = enabled;
+        guard.validate()?;
+        guard.clone()
+    };
+
+    storage::save_config(&state.data_dir, &updated_cfg)?;
+    let target_mode = if updated_cfg.ui.countdown_mode {
+        "countdown"
+    } else {
+        "expand"
+    };
+    let _ = apply_capsule_window_geometry_opts(app, target_mode, None, Some(false));
+    let _ = rebuild_tray_menu(app);
+    let _ = app.emit("capsule://config-changed", &updated_cfg);
+    Ok(updated_cfg)
+}
+
+/// 切换倒计时紧凑模式
+pub fn apply_countdown_mode(app: &AppHandle, enabled: bool) -> Result<Config, String> {
+    let state = app.state::<AppState>();
+    let updated_cfg = {
+        let mut guard = state
+            .config
+            .write()
+            .map_err(|_| "写入配置锁失败".to_string())?;
+        guard.ui.countdown_mode = enabled;
+        guard.validate()?;
+        guard.clone()
+    };
+
+    storage::save_config(&state.data_dir, &updated_cfg)?;
+
+    let cur_mode = state
+        .window_mode
+        .read()
+        .map(|m| m.clone())
+        .unwrap_or_else(|_| "idle".to_string());
+    if updated_cfg.ui.floating_mode || cur_mode == "expand" || cur_mode == "countdown" {
+        let next_mode = if enabled { "countdown" } else { "expand" };
+        let _ = apply_capsule_window_geometry_opts(
+            app,
+            next_mode,
+            None,
+            Some(!updated_cfg.ui.floating_mode),
+        );
+    }
+
+    let _ = rebuild_tray_menu(app);
+    let _ = app.emit("capsule://config-changed", &updated_cfg);
+    Ok(updated_cfg)
+}
+
+/// 切换 V2 防打扰勿扰模式（暂停被动无感建议，不影响已有定时提醒）
+pub fn apply_dnd_mode(app: &AppHandle, enabled: bool) -> Result<Config, String> {
+    let state = app.state::<AppState>();
+    let updated_cfg = {
+        let mut guard = state
+            .config
+            .write()
+            .map_err(|_| "写入配置锁失败".to_string())?;
+        guard.fatigue.dnd_mode = enabled;
+        guard.validate()?;
+        guard.clone()
+    };
+    storage::save_config(&state.data_dir, &updated_cfg)?;
+    let _ = rebuild_tray_menu(app);
+    let _ = app.emit("capsule://config-changed", &updated_cfg);
+    Ok(updated_cfg)
+}
+
+/// 按需懒创建并聚焦独立设置窗口（支持指定直达页签如 `calendar`，关闭时直接销毁释放 WebView 内存）
+pub fn open_settings_window(app: &AppHandle) -> Result<(), String> {
+    open_settings_window_tab(app, None)
+}
+
+/// 打开设置/日历工作台并跳转到指定页签
+pub fn open_settings_window_tab(app: &AppHandle, tab: Option<String>) -> Result<(), String> {
+    let tab_clean = tab
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    if let Some(existing) = app.get_webview_window("settings") {
+        let _ = existing.unminimize();
+        let _ = existing.show();
+        let _ = existing.set_focus();
+        if let Some(t) = tab_clean {
+            let _ = app.emit("capsule://settings-select-tab", t);
+        }
+        return Ok(());
+    }
+
+    let url = if let Some(ref t) = tab_clean {
+        format!("settings.html?tab={t}")
+    } else {
+        "settings.html".to_string()
+    };
+
+    let win = tauri::WebviewWindowBuilder::new(
+        app,
+        "settings",
+        tauri::WebviewUrl::App(url.into()),
+    )
+    .title("Capsule Reminder · 工作台与设置")
+    .inner_size(740.0, 600.0)
+    .min_inner_size(580.0, 480.0)
+    .resizable(true)
+    .decorations(true)
+    .transparent(false)
+    .always_on_top(false)
+    .skip_taskbar(false)
+    .center()
+    .build()
+    .map_err(|e| format!("打开设置窗口失败: {e}"))?;
+
+    let _ = win.set_focus();
+    Ok(())
+}
+
+/// 绑定或更新全局热键（先清除旧热键再注册新热键）
+pub fn register_configured_hotkey(app: &AppHandle, hotkey: &str) -> Result<(), String> {
+    let shortcut_str = hotkey.trim();
+    if shortcut_str.is_empty() {
+        return Err("全局热键不能为空".to_string());
+    }
+
+    let parsed: Shortcut = shortcut_str
+        .parse()
+        .map_err(|e| format!("热键格式无效 ({shortcut_str}): {e}"))?;
+
+    let manager = app.global_shortcut();
+    if let Err(e) = manager.unregister_all() {
+        eprintln!("[hotkey] 清理旧全局热键失败: {e}");
+    }
+
+    manager
+        .register(parsed)
+        .map_err(|e| format!("注册全局热键失败 ({shortcut_str}): {e}"))?;
+
+    let state = app.state::<AppState>();
+    if let Ok(mut guard) = state.active_hotkey.lock() {
+        *guard = Some(shortcut_str.to_string());
+    }
+
+    Ok(())
+}
+
+pub fn update_tray_hotkey_tooltip(app: &AppHandle, active_hotkey: Option<&str>) {
+    if let Some(tray) = app.tray_by_id(MAIN_TRAY_ID) {
+        let tip = match active_hotkey {
+            Some(hk) if !hk.trim().is_empty() => format!("Capsule Reminder (快捷键: {hk})"),
+            _ => "Capsule Reminder (右键托盘打开设置)".to_string(),
+        };
+        let _ = tray.set_tooltip(Some(&tip));
+    }
+}
+
+/// 注册全局热键并在被其他程序占用时自动降级到备用组合键，记录可读提示并通知用户
+pub fn register_hotkey_with_fallback(app: &AppHandle, preferred: &str) -> (Option<String>, Option<String>) {
+    let pref = preferred.trim();
+    if register_configured_hotkey(app, pref).is_ok() {
+        let state = app.state::<AppState>();
+        if let Ok(mut w) = state.hotkey_warning.write() {
+            *w = None;
+        }
+        update_tray_hotkey_tooltip(app, Some(pref));
+        return (Some(pref.to_string()), None);
+    }
+
+    for cand in ["Alt+Shift+Space", "Ctrl+Alt+R", "Alt+Shift+K"] {
+        if cand.eq_ignore_ascii_case(pref) {
+            continue;
+        }
+        if register_configured_hotkey(app, cand).is_ok() {
+            let warn = format!(
+                "热键「{pref}」已被系统或其他软件占用，已自动切换为「{cand}」（可在设置 → 外观与交互中修改）"
+            );
+            let state = app.state::<AppState>();
+            if let Ok(mut w) = state.hotkey_warning.write() {
+                *w = Some(warn.clone());
+            }
+            update_tray_hotkey_tooltip(app, Some(cand));
+            let _ = app
+                .notification()
+                .builder()
+                .title("Capsule Reminder · 快捷键自动切换")
+                .body(&warn)
+                .show();
+            return (Some(cand.to_string()), Some(warn));
+        }
+    }
+
+    let warn = format!(
+        "热键「{pref}」及备用组合键均已被占用，可通过桌面右侧边缘细条或系统托盘图标打开胶囊"
+    );
+    let state = app.state::<AppState>();
+    if let Ok(mut guard) = state.active_hotkey.lock() {
+        *guard = None;
+    }
+    if let Ok(mut w) = state.hotkey_warning.write() {
+        *w = Some(warn.clone());
+    }
+    update_tray_hotkey_tooltip(app, None);
+    let _ = app
+        .notification()
+        .builder()
+        .title("Capsule Reminder · 快捷键被占用")
+        .body(&warn)
+        .show();
+    (None, Some(warn))
+}
+
+/// 同步系统开机自启状态（失败仅记日志，不中断主流程）
+pub fn sync_autostart(app: &AppHandle, enabled: bool) {
+    let autostart = app.autolaunch();
+    let result = if enabled {
+        autostart.enable()
+    } else {
+        autostart.disable()
+    };
+    if let Err(e) = result {
+        eprintln!("[autostart] 同步开机自启({enabled})失败: {e}");
+    }
+}
+
+/// 统一执行皮肤切换、持久化并更新托盘与前端
+pub fn apply_skin_by_id(app: &AppHandle, skin_id: &str) -> Result<SkinPayload, String> {
+    let state = app.state::<AppState>();
+    let payload = skin::load_skin(&state.data_dir, skin_id);
+
+    // 即使发生降级，也将最终生效的 id 同步进配置与托盘勾选态
+    let effective_id = payload.manifest.id.clone();
+    let updated_cfg = {
+        let mut guard = state
+            .config
+            .write()
+            .map_err(|_| "写入配置锁失败".to_string())?;
+        guard.ui.active_skin = effective_id;
+        guard.clone()
+    };
+
+    if let Err(e) = storage::save_config(&state.data_dir, &updated_cfg) {
+        eprintln!("[skin] 持久化当前皮肤配置失败: {e}");
+    }
+
+    let _ = rebuild_tray_menu(app);
+    let _ = app.emit("capsule://skin-changed", &payload);
+    Ok(payload)
+}
+
+/// 构建并刷新系统托盘菜单（含显示/隐藏、悬浮窗/穿透/倒计时切换、皮肤子菜单、自启、目录、退出）
+pub fn rebuild_tray_menu(app: &AppHandle) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let (active_skin, autostart_enabled, floating_mode, click_through, countdown_mode, dnd_mode) = {
+        let guard = state
+            .config
+            .read()
+            .map_err(|_| "读取配置锁失败".to_string())?;
+        (
+            guard.ui.active_skin.clone(),
+            guard.system.autostart,
+            guard.ui.floating_mode,
+            guard.ui.click_through,
+            guard.ui.countdown_mode,
+            guard.fatigue.dnd_mode,
+        )
+    };
+
+    let toggle_item = MenuItemBuilder::with_id("toggle_capsule", "显示/隐藏胶囊")
+        .build(app)
+        .map_err(|e| format!("创建托盘菜单项失败: {e}"))?;
+
+    let floating_item =
+        CheckMenuItemBuilder::with_id("toggle_floating_mode", "常驻悬浮窗（不自动收起）")
+            .checked(floating_mode)
+            .build(app)
+            .map_err(|e| format!("创建悬浮窗菜单项失败: {e}"))?;
+
+    let click_through_item =
+        CheckMenuItemBuilder::with_id("toggle_click_through", "悬浮窗鼠标穿透")
+            .checked(click_through)
+            .enabled(floating_mode)
+            .build(app)
+            .map_err(|e| format!("创建穿透菜单项失败: {e}"))?;
+
+    let countdown_item = CheckMenuItemBuilder::with_id("toggle_countdown_mode", "倒计时模式")
+        .checked(countdown_mode)
+        .build(app)
+        .map_err(|e| format!("创建倒计时菜单项失败: {e}"))?;
+
+    let dnd_item = CheckMenuItemBuilder::with_id("toggle_dnd", "勿扰模式（暂停无感建议）")
+        .checked(dnd_mode)
+        .build(app)
+        .map_err(|e| format!("创建勿扰菜单项失败: {e}"))?;
+
+    let settings_item = MenuItemBuilder::with_id("open_settings", "打开设置...")
+        .build(app)
+        .map_err(|e| format!("创建设置菜单项失败: {e}"))?;
+
+    let mut skin_sub = SubmenuBuilder::new(app, "切换皮肤");
+    for s in skin::list_skins(&state.data_dir) {
+        let item_id = format!("skin::{}", s.id);
+        let label = if s.is_builtin {
+            format!("{} (内置)", s.name)
+        } else {
+            s.name.clone()
+        };
+        let checked = s.id == active_skin;
+        let skin_item = CheckMenuItemBuilder::with_id(item_id, label)
+            .checked(checked)
+            .build(app)
+            .map_err(|e| format!("创建皮肤菜单项失败: {e}"))?;
+        skin_sub = skin_sub.item(&skin_item);
+    }
+    let skin_submenu = skin_sub
+        .build()
+        .map_err(|e| format!("构建皮肤子菜单失败: {e}"))?;
+
+    let autostart_item = CheckMenuItemBuilder::with_id("toggle_autostart", "开机自启")
+        .checked(autostart_enabled)
+        .build(app)
+        .map_err(|e| format!("创建自启菜单项失败: {e}"))?;
+
+    let open_dir_item = MenuItemBuilder::with_id("open_data_dir", "打开数据目录")
+        .build(app)
+        .map_err(|e| format!("创建目录菜单项失败: {e}"))?;
+
+    let quit_item = MenuItemBuilder::with_id("quit", "退出程序")
+        .build(app)
+        .map_err(|e| format!("创建退出菜单项失败: {e}"))?;
+
+    let menu = MenuBuilder::new(app)
+        .item(&toggle_item)
+        .item(&floating_item)
+        .item(&click_through_item)
+        .item(&countdown_item)
+        .item(&dnd_item)
+        .separator()
+        .item(&settings_item)
+        .item(&skin_submenu)
+        .item(&autostart_item)
+        .item(&open_dir_item)
+        .separator()
+        .item(&quit_item)
+        .build()
+        .map_err(|e| format!("构建托盘菜单失败: {e}"))?;
+
+    if let Some(tray) = app.tray_by_id(MAIN_TRAY_ID) {
+        tray.set_menu(Some(menu))
+            .map_err(|e| format!("更新托盘菜单失败: {e}"))?;
+    }
+
+    Ok(())
+}
+
+fn setup_tray(app: &AppHandle) -> Result<(), String> {
+    let icon = app
+        .default_window_icon()
+        .cloned()
+        .ok_or_else(|| "缺少默认窗口图标".to_string())?;
+
+    TrayIconBuilder::with_id(MAIN_TRAY_ID)
+        .icon(icon)
+        .tooltip("Capsule Reminder")
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| {
+            let id = event.id().as_ref();
+            if id == "quit" {
+                app.exit(0);
+            } else if id == "open_settings" {
+                let app_clone = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Err(e) = open_settings_window(&app_clone) {
+                        eprintln!("[tray] 打开设置窗口失败: {e}");
+                    }
+                });
+            } else if id == "toggle_floating_mode" {
+                let cur = app
+                    .state::<AppState>()
+                    .config
+                    .read()
+                    .map(|c| c.ui.floating_mode)
+                    .unwrap_or(false);
+                if let Err(e) = apply_floating_mode(app, !cur) {
+                    eprintln!("[tray] 切换悬浮窗模式失败: {e}");
+                }
+            } else if id == "toggle_click_through" {
+                let cur = app
+                    .state::<AppState>()
+                    .config
+                    .read()
+                    .map(|c| c.ui.click_through)
+                    .unwrap_or(false);
+                if let Err(e) = apply_click_through(app, !cur) {
+                    eprintln!("[tray] 切换鼠标穿透失败: {e}");
+                }
+            } else if id == "toggle_countdown_mode" {
+                let cur = app
+                    .state::<AppState>()
+                    .config
+                    .read()
+                    .map(|c| c.ui.countdown_mode)
+                    .unwrap_or(false);
+                if let Err(e) = apply_countdown_mode(app, !cur) {
+                    eprintln!("[tray] 切换倒计时模式失败: {e}");
+                }
+            } else if id == "toggle_dnd" {
+                let cur = app
+                    .state::<AppState>()
+                    .config
+                    .read()
+                    .map(|c| c.fatigue.dnd_mode)
+                    .unwrap_or(false);
+                if let Err(e) = apply_dnd_mode(app, !cur) {
+                    eprintln!("[tray] 切换勿扰模式失败: {e}");
+                }
+            } else if id == "toggle_capsule" {
+                if let Some(win) = app.get_webview_window("main") {
+                    let visible = win.is_visible().unwrap_or(false);
+                    if visible {
+                        let _ = win.hide();
+                    } else {
+                        let is_ct = app
+                            .state::<AppState>()
+                            .config
+                            .read()
+                            .map(|c| c.ui.click_through)
+                            .unwrap_or(false);
+                        if is_ct {
+                            let _ = apply_click_through(app, false);
+                        }
+                        let _ = win.show();
+                        let _ = app.emit("capsule://force-expand", ());
+                    }
+                }
+            } else if id == "open_data_dir" {
+                let data_dir = app.state::<AppState>().data_dir.clone();
+                if let Err(e) = opener::open(&data_dir) {
+                    eprintln!("[tray] 打开数据目录失败: {e}");
+                }
+            } else if id == "toggle_autostart" {
+                let state = app.state::<AppState>();
+                let new_cfg = {
+                    if let Ok(mut guard) = state.config.write() {
+                        guard.system.autostart = !guard.system.autostart;
+                        Some(guard.clone())
+                    } else {
+                        None
+                    }
+                };
+                if let Some(cfg) = new_cfg {
+                    sync_autostart(app, cfg.system.autostart);
+                    if let Err(e) = storage::save_config(&state.data_dir, &cfg) {
+                        eprintln!("[tray] 保存自启配置失败: {e}");
+                    }
+                    let _ = rebuild_tray_menu(app);
+                    let _ = app.emit("capsule://config-changed", &cfg);
+                }
+            } else if let Some(skin_id) = id.strip_prefix("skin::") {
+                if let Err(e) = apply_skin_by_id(app, skin_id) {
+                    eprintln!("[tray] 切换皮肤失败: {e}");
+                }
+            }
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                let app = tray.app_handle();
+                let is_ct = app
+                    .state::<AppState>()
+                    .config
+                    .read()
+                    .map(|c| c.ui.click_through)
+                    .unwrap_or(false);
+                if is_ct {
+                    let _ = apply_click_through(app, false);
+                }
+                if let Some(win) = app.get_webview_window("main") {
+                    let _ = win.show();
+                }
+                let _ = app.emit("capsule://force-expand", ());
+            }
+        })
+        .build(app)
+        .map_err(|e| format!("初始化系统托盘失败: {e}"))?;
+
+    rebuild_tray_menu(app)?;
+    Ok(())
+}
+
+#[cfg(windows)]
+fn resolve_early_data_dir() -> PathBuf {
+    if let Ok(custom) = std::env::var("CAPSULE_DATA_DIR") {
+        let trimmed = custom.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
+    }
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        let trimmed = appdata.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed).join("capsule-reminder");
+        }
+    }
+    std::env::temp_dir().join("capsule-reminder")
+}
+
+/// 根据有效数据目录计算隔离的 Windows Named Mutex 名称，防止多开端口/文件冲突且不干扰隔离 E2E 实例
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn compute_instance_mutex_name(data_dir: &std::path::Path) -> String {
+    let canonical = std::fs::canonicalize(data_dir).unwrap_or_else(|_| data_dir.to_path_buf());
+    let raw = canonical.to_string_lossy();
+    let stripped = raw.strip_prefix(r"\\?\").unwrap_or(&raw);
+    let norm = stripped
+        .replace('\\', "/")
+        .trim_end_matches('/')
+        .to_ascii_lowercase();
+    let hex = models::sha256_hex(&norm);
+    let short: String = hex.chars().take(16).collect();
+    format!("Local\\CapsuleReminder_{short}")
+}
+
+#[cfg(windows)]
+struct SingleInstanceGuard(windows_sys::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+impl Drop for SingleInstanceGuard {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                windows_sys::Win32::Foundation::CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn wake_existing_instance(data_dir: &std::path::Path) {
+    use std::io::{Read, Write};
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream};
+
+    let cfg = std::fs::read_to_string(data_dir.join("config.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Config>(raw.trim_start_matches('\u{feff}')).ok())
+        .unwrap_or_default();
+
+    let mut http_woken = false;
+    if cfg.ingest.enabled {
+        let port = if cfg.ingest.port >= 1024 {
+            cfg.ingest.port
+        } else {
+            17321
+        };
+        let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port);
+        if let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_millis(300)) {
+            let _ = stream.set_write_timeout(Some(Duration::from_millis(300)));
+            let _ = stream.set_read_timeout(Some(Duration::from_millis(300)));
+            let token_hdr = if cfg.ingest.auth_token.trim().is_empty() {
+                String::new()
+            } else {
+                format!("X-Capsule-Token: {}\r\n", cfg.ingest.auth_token.trim())
+            };
+            let req = format!(
+                "POST /api/v1/wake HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{token_hdr}Content-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            if stream.write_all(req.as_bytes()).is_ok() && stream.flush().is_ok() {
+                let mut resp_buf = [0u8; 256];
+                if let Ok(n) = stream.read(&mut resp_buf) {
+                    let head = String::from_utf8_lossy(&resp_buf[..n]);
+                    if head.contains(" 200 ") || head.contains("\"woken\":true") {
+                        http_woken = true;
+                    }
+                }
+            }
+        }
+    }
+
+    if !http_woken {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            FindWindowW, SetForegroundWindow, ShowWindow, SW_SHOW,
+        };
+        let title_w: Vec<u16> = "Capsule Reminder\0".encode_utf16().collect();
+        unsafe {
+            let hwnd = FindWindowW(std::ptr::null(), title_w.as_ptr());
+            if !hwnd.is_null() {
+                ShowWindow(hwnd, SW_SHOW);
+                SetForegroundWindow(hwnd);
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn acquire_single_instance_or_wake() -> Option<SingleInstanceGuard> {
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS};
+    use windows_sys::Win32::System::Threading::CreateMutexW;
+
+    let data_dir = resolve_early_data_dir();
+    let mutex_name = compute_instance_mutex_name(&data_dir);
+    let wide: Vec<u16> = mutex_name.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        let handle = CreateMutexW(std::ptr::null(), 0, wide.as_ptr());
+        let err = GetLastError();
+        if !handle.is_null() && err == ERROR_ALREADY_EXISTS {
+            CloseHandle(handle);
+            wake_existing_instance(&data_dir);
+            return None;
+        }
+        if handle.is_null() && err == ERROR_ALREADY_EXISTS {
+            wake_existing_instance(&data_dir);
+            return None;
+        }
+        Some(SingleInstanceGuard(handle))
+    }
+}
+
+fn main() {
+    #[cfg(windows)]
+    let Some(_single_instance_guard) = acquire_single_instance_or_wake() else {
+        return;
+    };
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, _shortcut, event| {
+                    if event.state == ShortcutState::Pressed {
+                        let (is_floating, is_ct) = app
+                            .state::<AppState>()
+                            .config
+                            .read()
+                            .map(|c| (c.ui.floating_mode, c.ui.click_through))
+                            .unwrap_or((false, false));
+                        if is_ct {
+                            let _ = apply_click_through(app, false);
+                        }
+                        if let Some(win) = app.get_webview_window("main") {
+                            let _ = win.show();
+                            if is_floating {
+                                let _ = win.set_focus();
+                            }
+                        }
+                        if is_floating {
+                            let _ = app.emit("capsule://force-expand", ());
+                        } else {
+                            let _ = app.emit("capsule://toggle-expand", ());
+                        }
+                    }
+                })
+                .build(),
+        )
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            None,
+        ))
+        .setup(|app| {
+            let handle = app.handle().clone();
+            let data_dir = resolve_app_data_dir(&handle)
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+
+            skin::ensure_default_skin_extracted(&data_dir);
+            if let Err(e) = handle
+                .asset_protocol_scope()
+                .allow_directory(data_dir.join("skins"), true)
+            {
+                eprintln!("[skin] 授权皮肤资源协议目录失败: {e}");
+            }
+
+            let mut cfg = storage::load_config(&data_dir).unwrap_or_else(|e| {
+                eprintln!("[config] 加载配置失败，使用默认配置: {e}");
+                Config::default()
+            });
+            let _ = cfg.validate();
+            if cfg.ingest.enabled && cfg.ingest.auth_token.trim().is_empty() {
+                cfg.ingest.auth_token = ingest_server::generate_random_ingest_token();
+                if let Err(e) = storage::save_config(&data_dir, &cfg) {
+                    eprintln!("[ingest] 自动生成随机本地 HTTP 认证密钥并保存失败: {e}");
+                }
+            }
+            if let Err(e) = companion_ext::ensure_companion_extension_extracted(&data_dir, &cfg) {
+                eprintln!("[companion_ext] 启动释放伴侣扩展失败: {e}");
+            }
+
+            let storage_root = history::resolve_storage_root(&data_dir, &cfg.system.storage_dir);
+            let loaded_cache = llm::ParseCache::load_from_dir(&storage_root);
+            let loaded_countdown = countdown::CountdownManager::load_from_dir(&storage_root);
+            let loaded_fatigue = fatigue::FatigueEngine::load_from_dir(&data_dir);
+            let loaded_missed = scheduler::MissedDigestManager::load_from_dir(&storage_root);
+
+            let tasks_root = if cfg.system.sync_tasks_in_storage_dir {
+                storage_root.clone()
+            } else {
+                data_dir.clone()
+            };
+            let scheduler_wake = Arc::new(tokio::sync::Notify::new());
+            let store: Arc<dyn TaskRepository> = Arc::new(JsonTaskStore::new_with_notify(
+                &tasks_root,
+                scheduler_wake.clone(),
+            ));
+            let hotkey_to_register = cfg.ui.hotkey.clone();
+            let autostart_enabled = cfg.system.autostart;
+            let first_run = !cfg.ui.onboarding_completed;
+            let initial_mode = if first_run || cfg.ui.floating_mode {
+                if !first_run && cfg.ui.countdown_mode {
+                    "countdown"
+                } else {
+                    "expand"
+                }
+            } else {
+                "idle"
+            };
+
+            app.manage(AppState {
+                data_dir,
+                config: Arc::new(RwLock::new(cfg)),
+                store,
+                active_hotkey: Arc::new(Mutex::new(None)),
+                drag_offset: Arc::new(Mutex::new(None)),
+                drag_seq: Arc::new(AtomicU64::new(0)),
+                window_mode: Arc::new(RwLock::new(initial_mode.to_string())),
+                parse_cache: Arc::new(Mutex::new(loaded_cache)),
+                parse_stats: Arc::new(Mutex::new(models::ParseStats::default())),
+                history: Arc::new(history::HistoryStore::new()),
+                countdown: Arc::new(loaded_countdown),
+                fatigue: Arc::new(loaded_fatigue),
+                missed_digest: Arc::new(loaded_missed),
+                last_browser_ext_seen_ms: Arc::new(AtomicU64::new(0)),
+                last_fast_browser_ext_seen_ms: Arc::new(AtomicU64::new(0)),
+                last_fast_browser_ext_title: Arc::new(RwLock::new(String::new())),
+                scheduler_wake,
+                hotkey_warning: Arc::new(RwLock::new(None)),
+            });
+
+            let init_height = if first_run { Some(500.0) } else { None };
+            let init_focus = Some(first_run);
+            if let Err(e) =
+                apply_capsule_window_geometry_opts(&handle, initial_mode, init_height, init_focus)
+            {
+                eprintln!("[window] 初始化窗口位置失败: {e}");
+            }
+
+            if let Err(e) = setup_tray(&handle) {
+                eprintln!("[tray] 初始化托盘失败: {e}");
+            }
+
+            let (_active_hk, hk_warn) = register_hotkey_with_fallback(&handle, &hotkey_to_register);
+            if let Some(w) = hk_warn {
+                eprintln!("[hotkey] {w}");
+            }
+
+            sync_autostart(&handle, autostart_enabled);
+            scheduler::spawn_scheduler(handle.clone());
+            ingest_server::spawn_ingest_server(handle.clone());
+            sensors::spawn_sensors(handle.clone());
+
+            #[cfg(windows)]
+            tauri::async_runtime::spawn(async {
+                tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+                trim_idle_working_set();
+                tokio::time::sleep(std::time::Duration::from_millis(3300)).await;
+                trim_idle_working_set();
+            });
+
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() == "main" {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::parse_natural_language,
+            commands::parse_image_natural_language,
+            commands::save_task,
+            commands::save_tasks_batch,
+            commands::list_tasks,
+            commands::toggle_task,
+            commands::delete_task,
+            commands::snooze_task,
+            commands::snooze_task_preset,
+            commands::skip_task_occurrence,
+            commands::create_followup_reminder,
+            commands::get_config,
+            commands::save_config,
+            commands::list_skins,
+            commands::get_active_skin,
+            commands::set_active_skin,
+            commands::set_capsule_window_state,
+            commands::set_floating_mode,
+            commands::set_click_through,
+            commands::set_countdown_mode,
+            commands::begin_capsule_drag,
+            commands::update_capsule_drag,
+            commands::end_capsule_drag,
+            commands::open_data_dir,
+            commands::open_skins_dir,
+            commands::open_settings_window,
+            commands::test_llm_connection,
+            commands::fetch_llm_models,
+            commands::get_parse_stats,
+            commands::send_system_notification,
+            commands::get_countdown,
+            commands::start_countdown,
+            commands::pause_countdown,
+            commands::resume_countdown,
+            commands::reset_countdown,
+            commands::add_countdown_seconds,
+            commands::set_countdown_time,
+            commands::set_countdown_title,
+            commands::pick_storage_dir,
+            commands::get_storage_info,
+            commands::open_storage_dir,
+            commands::list_history,
+            commands::clear_history,
+            commands::clear_parse_cache,
+            commands::list_suggestions,
+            commands::confirm_suggestion,
+            commands::dismiss_suggestion,
+            commands::run_watch_now,
+            commands::toggle_dnd,
+            commands::get_ingest_info,
+            commands::get_fatigue_status,
+            commands::clear_muted_sources,
+            commands::unmute_source,
+            commands::mute_task_source,
+            commands::set_category_policy,
+            commands::get_ocr_status,
+            commands::list_open_windows,
+            commands::scan_screen_now,
+            commands::undo_auto_reminder,
+            commands::resolve_fuzzy_reminder,
+            commands::adjust_task_lead_minutes,
+            commands::list_calendar_month,
+            commands::export_calendar_ics,
+            commands::import_calendar_ics,
+            commands::test_webhook_notify,
+            commands::open_provenance_url,
+            commands::execute_open_target,
+            commands::cancel_companion_reminder,
+            commands::complete_onboarding,
+            commands::get_hotkey_status,
+            commands::get_app_diagnostics,
+            commands::export_diagnostic_report,
+            commands::get_companion_extension_status,
+            commands::install_companion_extension,
+            commands::open_companion_extension_dir,
+            commands::list_missed_digest,
+            commands::dismiss_missed_digest,
+            commands::snooze_missed_digest,
+            commands::run_missed_digest_now,
+            commands::shift_task_time,
+            commands::start_task_pomodoro,
+            commands::set_pomodoro_cycle,
+            commands::get_focus_stats,
+            commands::export_full_backup,
+            commands::import_full_backup,
+        ])
+        .run(tauri::generate_context!())
+        .expect("启动 Capsule Reminder 失败");
+}
+
+#[cfg(windows)]
+fn trim_idle_working_set() {
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
+    unsafe {
+        let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compute_snap_result_chooses_nearest_edge_and_clamps_y() {
+        // 1920x1080 屏幕，中线 x=960
+        let (edge_left, ratio_top) =
+            compute_snap_result((100, -50), (344, 320), (0, 0), (1920, 1080));
+        assert_eq!(edge_left, "left");
+        assert!(ratio_top >= 0.05 && ratio_top <= 0.95);
+
+        let (edge_right, ratio_bottom) =
+            compute_snap_result((1500, 1020), (344, 320), (0, 0), (1920, 1080));
+        assert_eq!(edge_right, "right");
+        assert!((ratio_bottom - 0.95).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn compute_dock_position_clamps_within_monitor_bounds() {
+        let (rx, ry_top) =
+            compute_dock_position((0, 0), (1920, 1080), 1.0, (344, 320), "right", 0.05);
+        assert_eq!(rx, 1920 - 344);
+        assert_eq!(ry_top, 12);
+
+        let (lx, ry_bot) =
+            compute_dock_position((100, 50), (1920, 1080), 1.0, (344, 320), "left", 0.95);
+        assert_eq!(lx, 100);
+        assert_eq!(ry_bot, 50 + 1080 - 320 - 12);
+    }
+
+    #[test]
+    fn compute_floating_position_clamps_within_work_area() {
+        let (x1, y1) = compute_floating_position(
+            (0, 0),
+            (1920, 1080),
+            1.0,
+            (344, 340),
+            "right",
+            0.5,
+            Some(-100),
+            Some(2000),
+        );
+        assert_eq!(x1, 8);
+        assert_eq!(y1, 1080 - 340 - 8);
+
+        let (x2, y2) = compute_floating_position(
+            (0, 0),
+            (1920, 1080),
+            1.0,
+            (344, 340),
+            "right",
+            0.5,
+            None,
+            None,
+        );
+        assert_eq!(x2, 1920 - 344 - 16);
+        assert_eq!(y2, (1080 - 340) / 2);
+    }
+
+    #[test]
+    fn instance_mutex_name_normalizes_and_isolates_by_data_dir() {
+        let a = PathBuf::from(r"C:\Temp\CapsuleDataA\");
+        let b = PathBuf::from(r"c:/temp/capsuledataa");
+        let c = PathBuf::from(r"C:\Temp\CapsuleDataB");
+        assert_eq!(
+            compute_instance_mutex_name(&a),
+            compute_instance_mutex_name(&b)
+        );
+        assert_ne!(
+            compute_instance_mutex_name(&a),
+            compute_instance_mutex_name(&c)
+        );
+        assert!(compute_instance_mutex_name(&a).starts_with("Local\\CapsuleReminder_"));
+    }
+}

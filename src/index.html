@@ -1,0 +1,677 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Capsule Reminder</title>
+    <link rel="stylesheet" href="./default-skin/theme.css" />
+    <link rel="stylesheet" href="./base.css" />
+    <style id="skin-theme-style"></style>
+  </head>
+  <body>
+    <div
+      id="capsule"
+      data-state="idle"
+      data-phase="hidden"
+      data-edge="right"
+      data-floating="false"
+      data-click-through="false"
+      data-has-inbox="false"
+    >
+      <!-- 贴边静默触发条 -->
+      <div class="edge-pill" id="edge-pill" title="悬停或按热键展开，按住可上下左右拖动贴边">
+        <span class="edge-inbox-dot" id="edge-inbox-dot" hidden></span>
+      </div>
+
+      <!-- 展开后的胶囊主体容器 -->
+      <main class="capsule-panel" id="capsule-panel">
+        <!-- 顶部拖动把手 -->
+        <div class="drag-handle" id="drag-handle" title="按住拖动位置（贴边模式吸附边缘，悬浮模式自由摆放）">
+          <span class="drag-grip"></span>
+        </div>
+
+        <!-- 顶栏：模式切换与常驻悬浮/穿透快捷控制（空白处支持拖动） -->
+        <div class="capsule-topbar" id="capsule-topbar">
+          <div class="mode-tabs" role="tablist">
+            <button type="button" class="mode-tab is-active" id="btn-mode-tasks">任务</button>
+            <button type="button" class="mode-tab" id="btn-mode-countdown">倒计时</button>
+          </div>
+          <div class="topbar-actions">
+            <button
+              type="button"
+              class="btn-topbar"
+              id="btn-top-calendar"
+              title="打开日历与日程工作台"
+            >
+              日历
+            </button>
+            <button
+              type="button"
+              class="btn-topbar"
+              id="btn-toggle-floating"
+              title="切换常驻悬浮窗（不自动收起，不影响前台点击）"
+            >
+              常驻
+            </button>
+            <button
+              type="button"
+              class="btn-topbar"
+              id="btn-toggle-click-through"
+              title="鼠标穿透：点击直达底层窗口（可通过系统托盘或热键恢复）"
+              hidden
+            >
+              穿透
+            </button>
+            <button type="button" class="btn-topbar" id="btn-top-settings" title="打开独立设置窗口">⚙</button>
+          </div>
+        </div>
+
+        <div class="status-banner" id="click-through-banner" data-tone="accent" hidden>
+          鼠标穿透已开启 · 可通过托盘或全局热键恢复操作
+        </div>
+
+        <!-- 皮肤媒体插槽：默认 hidden，无资源时零 DOM/显存开销 -->
+        <div id="skin-avatar-slot" hidden></div>
+        <audio id="skin-audio"></audio>
+
+        <!-- 1. expand：自然语言输入、指令与近期任务 -->
+        <section class="view view-expand" id="view-expand">
+          <div class="input-bar">
+            <input
+              id="nl-input"
+              type="text"
+              autocomplete="off"
+              spellcheck="false"
+              placeholder="输入提醒、粘贴截图(Ctrl+V) 或 / 指令"
+            />
+            <button class="btn-icon" id="btn-submit-input" type="button" title="执行或解析 (Enter)">↵</button>
+            <button class="btn-icon" id="btn-open-settings" type="button" title="打开独立设置页面">⚙</button>
+          </div>
+
+          <div class="slash-hints" id="slash-hints" hidden>
+            <button type="button" class="slash-chip" data-cmd="/calendar">/calendar 日历</button>
+            <button type="button" class="slash-chip" data-cmd="/list">/list 任务</button>
+            <button type="button" class="slash-chip" data-cmd="/find ">/find 搜索</button>
+            <button type="button" class="slash-chip" data-cmd="/inbox">/inbox 建议</button>
+            <button type="button" class="slash-chip" data-cmd="/watch">/watch 监控</button>
+            <button type="button" class="slash-chip" data-cmd="/timer 25 专注">/timer 计时</button>
+            <button type="button" class="slash-chip" data-cmd="/dnd">/dnd 勿扰</button>
+            <button type="button" class="slash-chip" data-cmd="/skin">/skin 皮肤</button>
+            <button type="button" class="slash-chip" data-cmd="/settings">/settings 设置</button>
+          </div>
+
+          <div class="status-banner" id="expand-status" hidden></div>
+          <div class="floating-undo-banner" id="floating-undo-banner" hidden></div>
+
+          <!-- 默认子视图：最近待触发与暂停任务 -->
+          <div class="subview" id="subview-upcoming">
+            <div class="missed-digest-box" id="missed-digest-box" hidden>
+              <div class="section-header missed-header">
+                <span id="missed-digest-title">错过 / 未读提醒</span>
+                <div class="task-controls">
+                  <span class="badge-muted" id="missed-digest-count">0 条</span>
+                  <button type="button" class="btn-link" id="btn-dismiss-all-missed">全部已知</button>
+                </div>
+              </div>
+              <ul class="task-list missed-digest-list" id="missed-digest-list"></ul>
+            </div>
+            <div class="pending-suggest-box" id="upcoming-pending-box" hidden>
+              <div class="section-header pending-header">
+                <span>发现可提醒事项</span>
+                <span class="badge-muted" id="upcoming-pending-count">0 条</span>
+              </div>
+              <ul class="task-list pending-suggest-list" id="upcoming-pending-list"></ul>
+            </div>
+            <div class="section-header">
+              <span>即将触发</span>
+              <div class="task-controls">
+                <button type="button" class="btn-link" id="btn-quick-all-tasks">全部</button>
+                <span class="badge-muted" id="upcoming-count">0 条</span>
+              </div>
+            </div>
+            <ul class="task-list upcoming-scroll" id="upcoming-list"></ul>
+          </div>
+
+          <!-- LLM / 本地规则解析确认预览子视图 -->
+          <div class="subview" id="subview-preview" hidden>
+            <div class="section-header">
+              <span>确认新任务</span>
+              <button type="button" class="btn-link" id="btn-cancel-preview">取消 (Esc)</button>
+            </div>
+            <div class="preview-card" id="preview-card"></div>
+            <div class="action-row">
+              <button type="button" class="btn-primary" id="btn-confirm-preview">确认保存 (Enter)</button>
+              <button type="button" class="btn-ghost" id="btn-discard-preview">放弃</button>
+            </div>
+          </div>
+
+          <!-- 模糊时间澄清子视图（等下/待会/稍后等无明确钟点表达） -->
+          <div class="subview" id="subview-clarify" hidden>
+            <div class="section-header">
+              <span>明确提醒时间</span>
+              <button type="button" class="btn-link" id="btn-cancel-clarify">取消 (Esc)</button>
+            </div>
+            <div class="clarify-box">
+              <label class="field">
+                <span>提醒内容</span>
+                <input id="clarify-title" type="text" maxlength="120" />
+              </label>
+              <div class="status-banner" id="clarify-hint" data-tone="accent">
+                时间较模糊，请选择按倒计时触发或指定具体时刻
+              </div>
+              <div class="clarify-mode-tabs" id="clarify-mode-tabs">
+                <button type="button" class="slash-chip is-selected" data-mode="countdown">倒计时后提醒</button>
+                <button type="button" class="slash-chip" data-mode="at_time">指定几点提醒</button>
+              </div>
+              <div id="clarify-pane-countdown" class="clarify-pane">
+                <div class="clarify-chip-row" id="clarify-min-chips">
+                  <button type="button" class="slash-chip" data-mins="10">10分钟</button>
+                  <button type="button" class="slash-chip is-selected" data-mins="15">15分钟</button>
+                  <button type="button" class="slash-chip" data-mins="30">30分钟</button>
+                  <button type="button" class="slash-chip" data-mins="60">1小时</button>
+                </div>
+                <div class="field-row clarify-custom-row">
+                  <label class="field">
+                    <span>自定义分钟</span>
+                    <input id="clarify-custom-mins" type="number" min="1" max="1440" value="15" />
+                  </label>
+                  <label class="field-check clarify-cd-check">
+                    <input id="clarify-start-cd" type="checkbox" checked />
+                    <span>同时开启倒计时</span>
+                  </label>
+                </div>
+              </div>
+              <div id="clarify-pane-time" class="clarify-pane" hidden>
+                <div class="clarify-chip-row" id="clarify-day-chips">
+                  <button type="button" class="slash-chip is-selected" data-day="today">今天</button>
+                  <button type="button" class="slash-chip" data-day="tomorrow">明天</button>
+                </div>
+                <label class="field">
+                  <span>具体时间点</span>
+                  <input id="clarify-at-time" type="time" />
+                </label>
+              </div>
+              <div class="action-row">
+                <button type="button" class="btn-primary" id="btn-confirm-clarify">确认设提醒 (Enter)</button>
+                <button type="button" class="btn-ghost" id="btn-discard-clarify">放弃</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- 胶囊内编辑任务子视图 -->
+          <div class="subview" id="subview-edit" hidden>
+            <div class="section-header">
+              <span>修改任务</span>
+              <button type="button" class="btn-link" id="btn-cancel-edit">返回</button>
+            </div>
+            <form class="settings-form scrollable" id="edit-task-form">
+              <label class="field">
+                <span>任务标题</span>
+                <input id="edit-task-title" type="text" required />
+              </label>
+              <div class="field-row">
+                <label class="field">
+                  <span>调度类型</span>
+                  <select id="edit-task-type">
+                    <option value="once">单次定时</option>
+                    <option value="cron">Cron 循环</option>
+                    <option value="interval">间隔循环</option>
+                    <option value="watch">条件监听</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>提醒分级</span>
+                  <select id="edit-task-priority">
+                    <option value="">自动（会议强提醒）</option>
+                    <option value="low">轻提醒（静音）</option>
+                    <option value="normal">标准提醒</option>
+                    <option value="urgent">强提醒（复响）</option>
+                  </select>
+                </label>
+              </div>
+              <label class="field">
+                <span>漏跑策略</span>
+                <select id="edit-task-missed">
+                  <option value="catch_up_once">补发一次</option>
+                  <option value="skip">错过跳过</option>
+                </select>
+              </label>
+              <label class="field" id="edit-wrap-once">
+                <span>触发时间（本地）</span>
+                <input id="edit-task-run-at" type="datetime-local" />
+              </label>
+              <div id="edit-wrap-cron" hidden>
+                <label class="field">
+                  <span>5 位 Cron 表达式</span>
+                  <input id="edit-task-cron" type="text" placeholder="0 20 * * 1-5" />
+                </label>
+                <label class="field">
+                  <span>中国法定节假日策略</span>
+                  <select id="edit-task-holiday-mode">
+                    <option value="none">不区分节假日</option>
+                    <option value="cn_workday">仅中国法定工作日（含调休补班）</option>
+                    <option value="cn_skip_holiday">跳过法定节假日</option>
+                  </select>
+                </label>
+              </div>
+              <div id="edit-wrap-interval" hidden>
+                <div class="field-row">
+                  <label class="field">
+                    <span>间隔分钟数</span>
+                    <input id="edit-interval-mins" type="number" min="1" max="43200" value="60" />
+                  </label>
+                  <label class="field">
+                    <span>每日窗口</span>
+                    <div class="field-row">
+                      <input id="edit-interval-start" type="text" placeholder="09:00" />
+                      <input id="edit-interval-end" type="text" placeholder="18:00" />
+                    </div>
+                  </label>
+                </div>
+                <label class="field-check">
+                  <input id="edit-interval-afk" type="checkbox" />
+                  <span>离座 ≥3 分钟自动跳过本轮间隔提醒</span>
+                </label>
+              </div>
+              <div id="edit-wrap-watch" hidden>
+                <div class="field-row">
+                  <label class="field">
+                    <span>探针类型</span>
+                    <select id="edit-watch-probe">
+                      <option value="url_fetch">网页抓取 (url_fetch)</option>
+                      <option value="shell">本地命令 (shell)</option>
+                      <option value="agent_search">Agent 搜索 (agent_search)</option>
+                    </select>
+                  </label>
+                  <label class="field">
+                    <span>巡检间隔（小时）</span>
+                    <input id="edit-watch-interval" type="number" min="1" max="168" value="12" />
+                  </label>
+                </div>
+                <label class="field">
+                  <span>监控目标（URL / 命令 / 搜索词）</span>
+                  <input id="edit-watch-target" type="text" placeholder="https://example.com/item" />
+                </label>
+                <label class="field">
+                  <span>触发条件规则</span>
+                  <input id="edit-watch-rule" type="text" placeholder="已正式开售或价格低于..." />
+                </label>
+              </div>
+              <label class="field">
+                <span>提醒正文 (notify，可选)</span>
+                <input id="edit-task-notify" type="text" placeholder="留空则不弹窗提醒" />
+              </label>
+              <label class="field">
+                <span>打开目标 (open，可选)</span>
+                <input id="edit-task-open" type="text" placeholder="网址 / 应用名称 / 本地路径" />
+              </label>
+              <div class="field-row">
+                <label class="field">
+                  <span>拉起命令 (launch，可选)</span>
+                  <input id="edit-task-launch" type="text" placeholder="cmd / python" />
+                </label>
+                <label class="field">
+                  <span>命令参数</span>
+                  <input id="edit-task-args" type="text" placeholder="空格分隔" />
+                </label>
+              </div>
+              <div class="action-row">
+                <button type="submit" class="btn-primary">保存修改</button>
+                <button type="button" class="btn-ghost" id="btn-edit-cancel-btn">取消</button>
+              </div>
+            </form>
+          </div>
+
+          <!-- /list 全量任务管理子视图 -->
+          <div class="subview" id="subview-list" hidden>
+            <div class="section-header">
+              <span>全部任务</span>
+              <button type="button" class="btn-link" id="btn-back-from-list">返回</button>
+            </div>
+            <input
+              id="list-search-input"
+              class="list-search-input"
+              type="search"
+              autocomplete="off"
+              placeholder="搜索任务标题、链接或监控规则..."
+            />
+            <ul class="task-list scrollable" id="all-tasks-list"></ul>
+          </div>
+
+          <!-- /inbox 待确认无感建议收件箱 -->
+          <div class="subview" id="subview-inbox" hidden>
+            <div class="section-header">
+              <span>待确认建议 (/inbox)</span>
+              <button type="button" class="btn-link" id="btn-back-from-inbox">返回</button>
+            </div>
+            <ul class="task-list scrollable" id="inbox-list"></ul>
+          </div>
+
+          <!-- /watch 条件监控巡检概览 -->
+          <div class="subview" id="subview-watch" hidden>
+            <div class="section-header">
+              <span>条件监控 (/watch)</span>
+              <div class="task-controls">
+                <button type="button" class="btn-link" id="btn-refresh-watches">刷新</button>
+                <button type="button" class="btn-link" id="btn-back-from-watch">返回</button>
+              </div>
+            </div>
+            <ul class="task-list scrollable" id="watch-list"></ul>
+          </div>
+
+          <!-- /skin 皮肤列表子视图 -->
+          <div class="subview" id="subview-skin" hidden>
+            <div class="section-header">
+              <span>皮肤管理</span>
+              <button type="button" class="btn-link" id="btn-back-from-skin">返回</button>
+            </div>
+            <ul class="skin-list scrollable" id="skin-list"></ul>
+          </div>
+
+          <!-- /settings 极简配置子视图 -->
+          <div class="subview" id="subview-settings" hidden>
+            <div class="section-header">
+              <span>应用设置</span>
+              <div class="task-controls">
+                <button type="button" class="btn-link" id="btn-popout-settings">独立窗口</button>
+                <button type="button" class="btn-link" id="btn-back-from-settings">返回</button>
+              </div>
+            </div>
+            <form class="settings-form scrollable" id="settings-form">
+              <label class="field">
+                <span>LLM Base URL</span>
+                <input id="cfg-base-url" type="url" required />
+              </label>
+              <label class="field">
+                <span>LLM API Key</span>
+                <input id="cfg-api-key" type="password" placeholder="sk-..." />
+              </label>
+              <div class="field-row">
+                <label class="field">
+                  <span>Model</span>
+                  <input id="cfg-model" type="text" required />
+                </label>
+                <label class="field field-sm">
+                  <span>超时(秒)</span>
+                  <input id="cfg-timeout" type="number" min="3" max="120" required />
+                </label>
+              </div>
+              <div class="field-row">
+                <label class="field">
+                  <span>贴边位置</span>
+                  <select id="cfg-dock-edge">
+                    <option value="right">右侧</option>
+                    <option value="left">左侧</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>全局热键</span>
+                  <input id="cfg-hotkey" type="text" required />
+                </label>
+              </div>
+              <div class="field-row">
+                <label class="field">
+                  <span>自动收回(ms)</span>
+                  <input id="cfg-collapse-ms" type="number" min="500" max="30000" step="100" required />
+                </label>
+                <label class="field">
+                  <span>轮询间隔(秒)</span>
+                  <input id="cfg-poll-secs" type="number" min="1" max="3600" required />
+                </label>
+              </div>
+              <label class="field-check">
+                <input id="cfg-auto-save" type="checkbox" />
+                <span>自然语言解析后免确认直接保存</span>
+              </label>
+              <label class="field-check">
+                <input id="cfg-autostart" type="checkbox" />
+                <span>开机自动启动</span>
+              </label>
+              <div class="action-row">
+                <button type="submit" class="btn-primary">保存设置</button>
+                <button type="button" class="btn-ghost" id="btn-open-data-dir">数据目录</button>
+              </div>
+            </form>
+          </div>
+
+          <!-- 首次启动 1 屏欢迎引导（知情同意后再启用识屏与自启） -->
+          <div class="subview welcome-subview" id="subview-welcome" hidden>
+            <div class="welcome-hero">
+              <div class="welcome-badge">纯本地离线 · 无需 API Key</div>
+              <h2 class="welcome-title">欢迎使用 Capsule Reminder</h2>
+              <p class="welcome-desc">
+                支持口语建提醒、时段喝水护眼、截图粘贴 OCR 与全屏免打扰。所有数据与识别均在本机完成，绝不上传。
+              </p>
+            </div>
+            <div class="welcome-tips">
+              <div>平时停靠为<b>屏幕右侧细条</b>（悬停或点击即可展开），也可随时通过<b>系统托盘图标</b>或快捷键 <kbd id="welcome-hotkey-label">Alt+Shift+Space</kbd> 唤出。</div>
+            </div>
+            <div class="welcome-hotkey-warn" id="welcome-hotkey-warn" hidden></div>
+            <div class="welcome-switches">
+              <label class="welcome-opt">
+                <input id="welcome-opt-screen" type="checkbox" />
+                <div>
+                  <div class="welcome-opt-title">开启屏幕余光无感识屏</div>
+                  <div class="welcome-opt-sub">仅白名单软件（微信/QQ/浏览器等），调用系统离线 OCR 自动捕捉日程与额度，已避开隐私/密码窗口</div>
+                </div>
+              </label>
+              <label class="welcome-opt">
+                <input id="welcome-opt-clipboard" type="checkbox" />
+                <div>
+                  <div class="welcome-opt-title">开启剪贴板与截图识别</div>
+                  <div class="welcome-opt-sub">复制会议通知或截图（Win+Shift+S）时自动提取时间，内存中即用即焚</div>
+                </div>
+              </label>
+              <label class="welcome-opt">
+                <input id="welcome-opt-autostart" type="checkbox" />
+                <div>
+                  <div class="welcome-opt-title">开机自动启动</div>
+                  <div class="welcome-opt-sub">在后台静默守护定时提醒与倒计时，可随时在设置中关闭</div>
+                </div>
+              </label>
+            </div>
+            <div class="action-row welcome-actions">
+              <button type="button" class="btn-primary" id="btn-welcome-start">确认配置并开始使用</button>
+              <button type="button" class="btn-ghost" id="btn-welcome-manual-only">暂不开启感知，仅手动定时</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- 1.5 countdown：倒计时紧凑专注模式 -->
+        <section class="view view-countdown" id="view-countdown" hidden>
+          <div class="cd-header">
+            <span class="cd-title" id="cd-title" title="点击修改倒计时标题">专注倒计时</span>
+            <input id="cd-title-input" class="cd-title-input" type="text" maxlength="60" placeholder="输入倒计时标题" hidden />
+            <span class="launch-badge" id="cd-status-badge">待机</span>
+          </div>
+
+          <div class="cd-display-wrap" id="cd-display-wrap">
+            <!-- 内部保持单行无空白，确保 textContent 与 HH:MM:SS / MM:SS 完全一致 -->
+            <div class="cd-display" id="cd-display" title="滚轮增减时间，点击直接输入"><span class="cd-seg" id="cd-seg-h" data-unit="h" hidden><span class="cd-seg-val" id="cd-val-h"></span></span><span class="cd-sep" id="cd-sep-h" hidden></span><span class="cd-seg" id="cd-seg-m" data-unit="m"><span class="cd-seg-val" id="cd-val-m">25</span></span><span class="cd-sep">:</span><span class="cd-seg" id="cd-seg-s" data-unit="s"><span class="cd-seg-val" id="cd-val-s">00</span></span></div>
+            <input id="cd-inline-input" class="cd-inline-input" type="text" maxlength="20" placeholder="例如 25:00 / 15s / 1:30:00" hidden />
+          </div>
+          <div class="cd-edit-hint" id="cd-edit-hint">滚轮增减时间 · 点击直接输入</div>
+
+          <div class="cd-progress-track">
+            <div class="cd-progress-fill" id="cd-progress-fill" style="width: 100%"></div>
+          </div>
+
+          <div class="status-banner" id="cd-status-hint" hidden></div>
+
+          <div class="action-row">
+            <button type="button" class="btn-primary" id="btn-cd-primary">开始</button>
+            <button type="button" class="btn-ghost" id="btn-cd-add1">+1分</button>
+            <button type="button" class="btn-ghost" id="btn-cd-reset">重置</button>
+          </div>
+
+          <div class="cd-presets" id="cd-presets">
+            <button type="button" class="slash-chip cd-preset-btn" data-secs="180" data-label="3分钟倒计时">3分</button>
+            <button type="button" class="slash-chip cd-preset-btn" data-secs="300" data-label="5分钟倒计时">5分</button>
+            <button type="button" class="slash-chip cd-preset-btn" data-secs="600" data-label="10分钟倒计时">10分</button>
+            <button type="button" class="slash-chip cd-preset-btn" data-secs="1500" data-label="25分钟番茄钟">25分</button>
+            <button type="button" class="slash-chip cd-preset-btn" data-secs="2700" data-label="45分钟专注">45分</button>
+            <button type="button" class="slash-chip" id="btn-cd-custom-toggle">自定义</button>
+          </div>
+
+          <div class="cd-pomo-bar" id="cd-pomo-bar">
+            <button
+              type="button"
+              class="slash-chip"
+              id="btn-cd-pomo-cycle"
+              title="开启后专注 25 分钟结束自动切换 5 分钟休息并循环"
+            >
+              循环番茄：关
+            </button>
+            <span class="badge-muted" id="cd-focus-stats">今日 0 番茄 · 0分</span>
+          </div>
+
+          <form class="cd-custom-form" id="cd-custom-form" hidden>
+            <input id="cd-custom-title" type="text" placeholder="倒计时标题（可选）" />
+            <div class="field-row">
+              <label class="field">
+                <span>分</span>
+                <input id="cd-custom-min" type="number" min="0" max="999" value="10" />
+              </label>
+              <label class="field">
+                <span>秒</span>
+                <input id="cd-custom-sec" type="number" min="0" max="59" value="0" />
+              </label>
+              <button type="submit" class="btn-primary cd-start-custom-btn">启动</button>
+            </div>
+          </form>
+
+          <div class="cd-next-task-bar" id="cd-next-task-bar" hidden></div>
+        </section>
+
+        <!-- 2. alert：提醒触发态 -->
+        <section class="view view-alert" id="view-alert" hidden>
+          <div class="alert-header">
+            <div class="alert-header-left">
+              <span class="alert-dot"></span>
+              <h2 class="alert-title" id="alert-title">提醒</h2>
+              <span class="alert-priority-badge" id="alert-priority-badge" hidden></span>
+              <span class="alert-queue-badge" id="alert-queue-badge" hidden></span>
+            </div>
+            <button type="button" class="btn-link" id="btn-alert-prov-toggle" hidden>溯源 ▾</button>
+          </div>
+          <p class="alert-message" id="alert-message"></p>
+          <ul class="alert-launch-log" id="alert-launch-log" hidden></ul>
+          <div class="provenance-drawer" id="alert-prov-drawer" hidden></div>
+          <div class="action-row alert-action-row">
+            <button type="button" class="btn-primary" id="btn-alert-dismiss">知道了</button>
+            <button type="button" class="btn-secondary" id="btn-alert-open-target" hidden>打开目标</button>
+            <button type="button" class="btn-ghost" id="btn-alert-followup" hidden>15分后复查</button>
+            <button type="button" class="btn-ghost" id="btn-alert-cancel-companion" hidden>取消准点</button>
+            <button type="button" class="btn-ghost" id="btn-alert-snooze">延后 10 分钟</button>
+            <button type="button" class="btn-ghost" id="btn-alert-dismiss-all" hidden>全部知道了</button>
+          </div>
+          <div class="alert-snooze-presets" id="alert-snooze-presets">
+            <span class="badge-muted">快速延后</span>
+            <button type="button" class="slash-chip alert-snooze-chip" data-preset="5m">5分</button>
+            <button type="button" class="slash-chip alert-snooze-chip" data-preset="15m">15分</button>
+            <button type="button" class="slash-chip alert-snooze-chip" data-preset="30m">30分</button>
+            <button type="button" class="slash-chip alert-snooze-chip" data-preset="60m">1小时</button>
+            <button type="button" class="slash-chip alert-snooze-chip" data-preset="tomorrow_9am">明早9点</button>
+            <span class="alert-snooze-custom">
+              <input id="alert-snooze-custom-mins" type="number" min="1" max="1440" placeholder="分" aria-label="自定义延后分钟" />
+              <button type="button" class="slash-chip" id="btn-alert-snooze-custom">延</button>
+            </span>
+            <span class="alert-snooze-custom">
+              <input id="alert-snooze-at-time" type="time" aria-label="指定时刻延后" />
+              <button type="button" class="slash-chip" id="btn-alert-snooze-at">定点</button>
+            </span>
+          </div>
+        </section>
+
+        <!-- 3. launch：自动化执行反馈态 -->
+        <section class="view view-launch" id="view-launch" hidden>
+          <div class="launch-header">
+            <span class="launch-badge" id="launch-badge">已触发</span>
+            <span class="launch-task-title" id="launch-task-title"></span>
+          </div>
+          <ul class="launch-list" id="launch-list"></ul>
+          <div class="action-row" id="launch-error-actions" hidden>
+            <button type="button" class="btn-ghost" id="btn-launch-close">关闭</button>
+          </div>
+        </section>
+
+        <!-- 4. suggest：V2 无感轻建议卡片（不抢焦点，6 秒无操作自动收起） -->
+        <section class="view view-suggest" id="view-suggest" hidden>
+          <div class="suggest-header">
+            <div class="suggest-header-left">
+              <span class="suggest-badge">轻建议</span>
+              <span class="category-tag" id="suggest-category-badge" hidden></span>
+            </div>
+            <div class="suggest-header-right">
+              <button type="button" class="btn-link" id="btn-suggest-prov-toggle">溯源 ▾</button>
+              <span class="badge-muted" id="suggest-source-badge">无感感知</span>
+            </div>
+          </div>
+          <div class="suggest-title" id="suggest-title">发现可关注事项</div>
+          <div class="suggest-reason" id="suggest-reason"></div>
+          <div class="suggest-rule-summary" id="suggest-rule-summary"></div>
+          <div class="suggest-lead-row" id="suggest-lead-row" hidden>
+            <span class="badge-muted">提前</span>
+            <button type="button" class="slash-chip" data-lead="5">5分</button>
+            <button type="button" class="slash-chip" data-lead="15">15分</button>
+            <button type="button" class="slash-chip" data-lead="30">30分</button>
+            <button type="button" class="slash-chip" data-lead="60">60分</button>
+          </div>
+          <div class="suggest-fuzzy-picker" id="suggest-fuzzy-picker" hidden>
+            <div class="clarify-chip-row" id="suggest-fuzzy-mode-chips">
+              <button type="button" class="slash-chip is-selected" data-mode="countdown">倒计时</button>
+              <button type="button" class="slash-chip" data-mode="at_time">指定时刻</button>
+            </div>
+            <div class="clarify-chip-row" id="suggest-fuzzy-min-row">
+              <button type="button" class="slash-chip" data-mins="10">10m</button>
+              <button type="button" class="slash-chip is-selected" data-mins="15">15m</button>
+              <button type="button" class="slash-chip" data-mins="30">30m</button>
+              <button type="button" class="slash-chip" data-mins="60">1h</button>
+              <input id="suggest-fuzzy-mins" class="suggest-inline-num" type="number" min="1" max="1440" value="15" />
+            </div>
+            <div class="clarify-chip-row" id="suggest-fuzzy-time-row" hidden>
+              <button type="button" class="slash-chip is-selected" data-day="today">今天</button>
+              <button type="button" class="slash-chip" data-day="tomorrow">明天</button>
+              <input id="suggest-fuzzy-time" class="suggest-inline-time" type="time" />
+            </div>
+          </div>
+          <div class="provenance-drawer" id="suggest-prov-drawer" hidden></div>
+          <div class="action-row suggest-actions">
+            <button type="button" class="btn-primary" id="btn-suggest-confirm">盯一下</button>
+            <button type="button" class="btn-ghost" id="btn-suggest-edit">改一下</button>
+            <button type="button" class="btn-ghost" id="btn-suggest-dismiss">算了</button>
+          </div>
+          <div class="suggest-feedback-row" id="suggest-feedback-row">
+            <button type="button" class="btn-link suggest-feedback-btn" id="btn-suggest-mute-source">不再提醒此来源</button>
+            <button type="button" class="btn-link suggest-feedback-btn" id="btn-suggest-disable-category">关闭此类场景</button>
+          </div>
+        </section>
+
+        <!-- 5. toast：自动设提醒后的 5 秒无焦点撤销与全链路溯源轻提示 -->
+        <section class="view view-toast" id="view-toast" hidden>
+          <div class="toast-top">
+            <span class="toast-badge" id="toast-badge">已设提醒</span>
+            <div class="toast-title-wrap">
+              <div class="toast-title" id="toast-title">已自动设置提醒</div>
+              <div class="toast-sub" id="toast-sub"></div>
+            </div>
+            <button type="button" class="btn-toast-close" id="btn-toast-close" title="关闭提示">×</button>
+          </div>
+          <div class="toast-actions">
+            <button type="button" class="btn-toast-undo" id="btn-toast-undo">撤销</button>
+            <button type="button" class="btn-toast-undo" id="btn-toast-open-digest" hidden>展开处理</button>
+            <button type="button" class="btn-ghost" id="btn-toast-dismiss-digest" hidden>全部已知</button>
+            <button type="button" class="btn-ghost btn-toast-prov" id="btn-toast-prov">溯源 ▾</button>
+            <button type="button" class="btn-ghost btn-toast-cal" id="btn-toast-calendar">日历</button>
+          </div>
+          <div class="provenance-drawer" id="toast-prov-drawer" hidden></div>
+          <div class="toast-progress-track">
+            <div class="toast-progress-bar" id="toast-progress-bar"></div>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>
