@@ -1,4 +1,4 @@
-Capsule Reminder v1.1.0 Windows x64 免安装便携版使用说明
+Capsule Reminder v1.1.1 Windows x64 免安装便携版使用说明
 
 一、启动与首次上手
 1. 请解压整个 Capsule-Reminder 文件夹到任意不含权限限制的目录，双击运行 Capsule Reminder.exe 即可（Windows 10/11 通常已自带 Microsoft Edge WebView2 Runtime）。

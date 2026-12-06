@@ -110,7 +110,7 @@ body {
   justify-content: center;
   padding: 6px;
   cursor: pointer;
-  opacity: 1;
+  opacity: var(--ui-opacity, 1);
   transform: scale(1);
   will-change: transform, opacity;
   transition:

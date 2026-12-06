@@ -1,0 +1,338 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Capsule Reminder · 快捷菜单</title>
+    <link rel="stylesheet" href="./pet_menu.css" />
+  </head>
+  <body>
+    <div id="pet-menu-root" class="pet-menu-shell" role="dialog" aria-label="提醒胶囊与桌宠控制菜单">
+      <!-- 顶部栏：标题 + 快捷图标按钮 + 关闭 -->
+      <header class="pm-header">
+        <div class="pm-brand">
+          <span class="pm-brand-icon" id="pm-brand-icon" aria-hidden="true">🎀</span>
+          <span class="pm-brand-title" id="pm-brand-title">提醒胶囊 · 桌宠</span>
+        </div>
+        <div class="pm-header-actions">
+          <button
+            type="button"
+            class="pm-icon-btn"
+            id="btn-hdr-dnd"
+            title="切换勿扰模式（暂停轻建议弹窗）"
+            aria-label="勿扰模式"
+            aria-pressed="false"
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path>
+              <path d="M13.73 21a2 2 0 0 1-3.46 0"></path>
+            </svg>
+          </button>
+          <button
+            type="button"
+            class="pm-icon-btn"
+            id="btn-hdr-floating"
+            title="切换常驻悬浮窗（不自动收起）"
+            aria-label="常驻悬浮窗"
+            aria-pressed="false"
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <line x1="12" y1="17" x2="12" y2="22"></line>
+              <path d="M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1v4.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24Z"></path>
+            </svg>
+          </button>
+          <button
+            type="button"
+            class="pm-icon-btn"
+            id="btn-hdr-settings"
+            title="打开设置与工作台"
+            aria-label="打开设置中心"
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="3"></circle>
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+            </svg>
+          </button>
+          <button
+            type="button"
+            class="pm-icon-btn pm-close-btn"
+            id="btn-hdr-close"
+            title="关闭菜单 (Esc)"
+            aria-label="关闭"
+          >
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" aria-hidden="true">
+              <path d="M18 6L6 18M6 6l12 12"></path>
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      <!-- 最上部：提醒胶囊核心功能置顶卡片 -->
+      <section class="pm-card pm-capsule-hero" aria-label="提醒胶囊快捷功能">
+        <div class="pm-hero-head">
+          <span class="pm-card-title">
+            <span class="pm-dot-live" aria-hidden="true"></span>
+            提醒胶囊
+          </span>
+          <span class="pm-hero-summary" id="pm-capsule-summary">待办 0</span>
+        </div>
+        <div class="pm-capsule-grid">
+          <button type="button" class="pm-quick-btn pm-quick-primary" id="btn-cap-expand">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 20h9"></path>
+              <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"></path>
+            </svg>
+            <span>展开速记提醒</span>
+          </button>
+          <button type="button" class="pm-quick-btn" id="btn-cap-countdown">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="13" r="8"></circle>
+              <path d="M12 9v4l2 2"></path>
+              <path d="M9 2h6"></path>
+            </svg>
+            <span id="lbl-cap-countdown">专注倒计时</span>
+          </button>
+          <button type="button" class="pm-quick-btn" id="btn-cap-calendar">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="4" width="18" height="18" rx="2"></rect>
+              <line x1="16" y1="2" x2="16" y2="6"></line>
+              <line x1="8" y1="2" x2="8" y2="6"></line>
+              <line x1="3" y1="10" x2="21" y2="10"></line>
+            </svg>
+            <span>日程日历</span>
+          </button>
+          <button type="button" class="pm-quick-btn" id="btn-cap-scan">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"></path>
+              <circle cx="12" cy="12" r="3"></circle>
+            </svg>
+            <span id="lbl-cap-scan">识屏提提醒</span>
+          </button>
+        </div>
+        <div class="pm-inline-toast" id="pm-inline-toast" hidden></div>
+      </section>
+
+      <!-- 三段式页签：外观 / 互动 / 系统 -->
+      <nav class="pm-tabs" role="tablist" aria-label="桌宠与系统设置">
+        <button type="button" class="pm-tab-btn is-active" data-tab="appearance" role="tab" aria-selected="true">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 3l1.9 4.6L19 9.5l-4.2 3.1L16 17.8 12 15l-4 2.8 1.2-5.2L5 9.5l5.1-1.9L12 3z"></path>
+          </svg>
+          <span>外观</span>
+        </button>
+        <button type="button" class="pm-tab-btn" data-tab="interact" role="tab" aria-selected="false">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="7.5" cy="9" r="1.5"></circle>
+            <circle cx="12" cy="7" r="1.5"></circle>
+            <circle cx="16.5" cy="9" r="1.5"></circle>
+            <path d="M8.2 14.2c1.2-1.2 2.4-1.8 3.8-1.8s2.6.6 3.8 1.8c1 1 .8 2.8-.4 3.4-1 .5-2.1.2-3.4.2s-2.4.3-3.4-.2c-1.2-.6-1.4-2.4-.4-3.4z"></path>
+          </svg>
+          <span>互动</span>
+        </button>
+        <button type="button" class="pm-tab-btn" data-tab="system" role="tab" aria-selected="false">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="4" y1="7" x2="20" y2="7"></line>
+            <circle cx="9" cy="7" r="2"></circle>
+            <line x1="4" y1="17" x2="20" y2="17"></line>
+            <circle cx="15" cy="17" r="2"></circle>
+          </svg>
+          <span>系统</span>
+        </button>
+      </nav>
+
+      <!-- 主内容滚动区 -->
+      <main class="pm-body">
+        <!-- Tab 1: 外观 -->
+        <div class="pm-tab-panel" data-panel="appearance">
+          <section class="pm-card">
+            <div class="pm-card-head">
+              <div class="pm-card-title-wrap">
+                <span class="pm-card-title">角色外观</span>
+                <span class="pm-count-badge" id="pm-skin-count">1</span>
+              </div>
+              <button type="button" class="pm-link-pill" id="btn-inline-manage-skins">+ 导入皮肤</button>
+            </div>
+            <div class="pm-skin-grid" id="pm-skin-grid"></div>
+          </section>
+
+          <section class="pm-card">
+            <div class="pm-card-head">
+              <span class="pm-card-title">装扮与画面</span>
+            </div>
+            <div class="pm-row">
+              <span class="pm-label">键鼠桌面</span>
+              <button type="button" class="pm-switch" id="sw-desk" role="switch" aria-checked="true">
+                <span class="pm-switch-track"><span class="pm-switch-thumb"></span></span>
+              </button>
+            </div>
+            <div class="pm-row">
+              <span class="pm-label">打字键帽气泡</span>
+              <button type="button" class="pm-switch" id="sw-bubbles" role="switch" aria-checked="true">
+                <span class="pm-switch-track"><span class="pm-switch-thumb"></span></span>
+              </button>
+            </div>
+            <div class="pm-row">
+              <span class="pm-label">停靠边缘</span>
+              <div class="pm-seg" role="radiogroup" aria-label="停靠边缘">
+                <button type="button" class="pm-seg-btn" data-edge="left">左侧</button>
+                <button type="button" class="pm-seg-btn" data-edge="right">右侧</button>
+              </div>
+            </div>
+          </section>
+
+          <section class="pm-card pm-slider-card">
+            <div class="pm-slider-block">
+              <div class="pm-slider-head">
+                <span class="pm-label">尺寸缩放</span>
+                <span class="pm-value-badge" id="lbl-scale-val">100%</span>
+              </div>
+              <input
+                type="range"
+                id="range-scale"
+                class="pm-range"
+                min="70"
+                max="150"
+                step="5"
+                value="100"
+                aria-label="尺寸缩放"
+              />
+              <div class="pm-slider-ticks pm-slider-ticks-abs">
+                <span style="left: 0">70%</span>
+                <span style="left: 37.5%; transform: translateX(-50%)">100%</span>
+                <span style="right: 0">150%</span>
+              </div>
+            </div>
+
+            <div class="pm-slider-block">
+              <div class="pm-slider-head">
+                <span class="pm-label">不透明度</span>
+                <span class="pm-value-badge" id="lbl-opacity-val">100%</span>
+              </div>
+              <input
+                type="range"
+                id="range-opacity"
+                class="pm-range"
+                min="25"
+                max="100"
+                step="5"
+                value="100"
+                aria-label="不透明度"
+              />
+              <div class="pm-slider-ticks">
+                <span>25%</span>
+                <span>100%</span>
+              </div>
+            </div>
+          </section>
+        </div>
+
+        <!-- Tab 2: 互动 -->
+        <div class="pm-tab-panel" data-panel="interact" hidden>
+          <section class="pm-card">
+            <div class="pm-card-head">
+              <span class="pm-card-title">表情与动作</span>
+              <span class="pm-muted-tag" id="pm-rig-mode-tag">骨骼桌宠</span>
+            </div>
+            <div class="pm-emote-grid">
+              <button type="button" class="pm-emote-btn" data-emote="happy">
+                <span class="pm-emote-ico" aria-hidden="true">💖</span>
+                <span>开心摸头</span>
+              </button>
+              <button type="button" class="pm-emote-btn" data-emote="sleep">
+                <span class="pm-emote-ico" aria-hidden="true">💤</span>
+                <span>立即打盹</span>
+              </button>
+              <button type="button" class="pm-emote-btn" data-emote="wake">
+                <span class="pm-emote-ico" aria-hidden="true">⚡</span>
+                <span>立刻唤醒</span>
+              </button>
+            </div>
+          </section>
+
+          <section class="pm-card">
+            <div class="pm-card-head">
+              <span class="pm-card-title">键鼠实时反馈</span>
+              <span class="pm-muted-tag">104/108 全键</span>
+            </div>
+            <div class="pm-row">
+              <span class="pm-label">显示 65% 键盘与小白鼠</span>
+              <button type="button" class="pm-switch" id="sw-desk-2" role="switch" aria-checked="true">
+                <span class="pm-switch-track"><span class="pm-switch-thumb"></span></span>
+              </button>
+            </div>
+            <div class="pm-row">
+              <span class="pm-label">飘出键帽与鼠标角标</span>
+              <button type="button" class="pm-switch" id="sw-bubbles-2" role="switch" aria-checked="true">
+                <span class="pm-switch-track"><span class="pm-switch-thumb"></span></span>
+              </button>
+            </div>
+            <p class="pm-hint-text">
+              已支持全键盘（含 F1–F24、小键盘、导航与媒体键）及鼠标五键；仅用于实时动画与气泡展示，不记录任何输入文本。
+            </p>
+          </section>
+
+          <section class="pm-card">
+            <div class="pm-card-head">
+              <span class="pm-card-title">桌宠位置</span>
+              <span class="pm-muted-tag" id="pm-pos-status">贴边停靠</span>
+            </div>
+            <button type="button" class="pm-wide-btn" id="btn-reset-pos">重置位置（吸附回屏幕边缘）</button>
+          </section>
+        </div>
+
+        <!-- Tab 3: 系统 -->
+        <div class="pm-tab-panel" data-panel="system" hidden>
+          <section class="pm-card">
+            <div class="pm-card-head">
+              <span class="pm-card-title">运行与提醒策略</span>
+            </div>
+            <div class="pm-row">
+              <span class="pm-label">勿扰模式（暂停轻建议）</span>
+              <button type="button" class="pm-switch" id="sw-dnd" role="switch" aria-checked="false">
+                <span class="pm-switch-track"><span class="pm-switch-thumb"></span></span>
+              </button>
+            </div>
+            <div class="pm-row">
+              <span class="pm-label">常驻悬浮窗（不自动收起）</span>
+              <button type="button" class="pm-switch" id="sw-floating" role="switch" aria-checked="false">
+                <span class="pm-switch-track"><span class="pm-switch-thumb"></span></span>
+              </button>
+            </div>
+            <div class="pm-row" id="row-click-through">
+              <span class="pm-label">悬浮鼠标穿透</span>
+              <button type="button" class="pm-switch" id="sw-click-through" role="switch" aria-checked="false">
+                <span class="pm-switch-track"><span class="pm-switch-thumb"></span></span>
+              </button>
+            </div>
+            <div class="pm-row">
+              <span class="pm-label">开机自动启动</span>
+              <button type="button" class="pm-switch" id="sw-autostart" role="switch" aria-checked="true">
+                <span class="pm-switch-track"><span class="pm-switch-thumb"></span></span>
+              </button>
+            </div>
+          </section>
+
+          <section class="pm-card">
+            <div class="pm-card-head">
+              <span class="pm-card-title">工作台与文件</span>
+            </div>
+            <div class="pm-action-stack">
+              <button type="button" class="pm-wide-btn" id="btn-sys-settings">打开完整设置中心</button>
+              <button type="button" class="pm-wide-btn" id="btn-sys-skins">皮肤管理与 GitHub 安装</button>
+              <button type="button" class="pm-wide-btn" id="btn-sys-datadir">打开本地数据目录</button>
+            </div>
+          </section>
+        </div>
+      </main>
+
+      <!-- 底部操作栏（仿 KuroCat 风格） -->
+      <footer class="pm-footer">
+        <button type="button" class="pm-foot-btn pm-foot-accent" id="btn-foot-skins">皮肤管理</button>
+        <button type="button" class="pm-foot-btn pm-foot-mid" id="btn-foot-about">版本 v1.1.1</button>
+        <button type="button" class="pm-foot-btn pm-foot-danger" id="btn-foot-quit">退出</button>
+      </footer>
+    </div>
+
+    <script type="module" src="./pet_menu.js"></script>
+  </body>
+</html>

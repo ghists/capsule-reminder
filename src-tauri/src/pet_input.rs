@@ -238,7 +238,7 @@ const GENERIC_MOD_FALLBACKS: &[(i32, i32, i32, u8, bool, &'static str)] = &[
     (0x12, 0xA4, 0xA5, 59, true, "Alt"),
 ];
 
-#[cfg(any(windows, test))]
+#[cfg(test)]
 const MAX_VISUAL_SLOT: u8 = 65;
 
 /// 鼠标按键轮询表：(VK 码, 角标文本)

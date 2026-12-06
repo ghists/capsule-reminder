@@ -68,6 +68,8 @@ pub struct AppState {
     pub scheduler_wake: Arc<tokio::sync::Notify>,
     /// 全局热键注册警告/降级提示（为空表示用户指定热键已正常激活）
     pub hotkey_warning: Arc<RwLock<Option<String>>>,
+    /// 右键快捷浮窗最近一次打开或交互的时间戳（用于失焦自动收起时的 280ms 防误关闭宽限）
+    pub pet_menu_opened_at: Arc<Mutex<std::time::Instant>>,
 }
 
 /// 解析当前生效的缓存与历史存储根目录
@@ -1381,287 +1383,382 @@ fn setup_tray(app: &AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-/// 弹出 KuroCat 风格桌宠原生右键菜单（不裁剪、自动适配系统深浅色与子菜单）
-pub fn show_pet_context_menu(app: &AppHandle) -> Result<(), String> {
-    let window = app
-        .get_webview_window("main")
-        .ok_or_else(|| "未找到主胶囊窗口".to_string())?;
-    let state = app.state::<AppState>();
-
-    let (
-        active_skin,
-        floating_mode,
-        dnd_mode,
-        pet_key_bubbles,
-        pet_show_desk,
-        ui_scale,
-        has_free_pos,
-    ) = {
-        let guard = state
-            .config
-            .read()
-            .map_err(|_| "读取配置锁失败".to_string())?;
-        (
-            guard.ui.active_skin.clone(),
-            guard.ui.floating_mode,
-            guard.fatigue.dnd_mode,
-            guard.ui.pet_key_bubbles,
-            guard.ui.pet_show_desk,
-            guard.ui.ui_scale,
-            guard.ui.pet_x.is_some() && guard.ui.pet_y.is_some(),
-        )
-    };
-
-    let expand_item = MenuItemBuilder::with_id("pet_menu::expand", "展开提醒胶囊")
-        .build(app)
-        .map_err(|e| format!("创建右键菜单项失败: {e}"))?;
-
-    // 切换皮肤子菜单
-    let mut skin_sub = SubmenuBuilder::new(app, "切换皮肤");
-    for s in skin::list_skins(&state.data_dir) {
-        let item_id = format!("pet_menu::skin::{}", s.id);
-        let label = if s.is_builtin {
-            format!("{} (内置)", s.name)
-        } else if s.has_rig {
-            format!("{} [骨骼桌宠]", s.name)
-        } else if s.idle_mode == "pet" {
-            format!("{} [桌宠]", s.name)
-        } else {
-            s.name.clone()
-        };
-        let skin_item = CheckMenuItemBuilder::with_id(item_id, label)
-            .checked(s.id == active_skin)
-            .build(app)
-            .map_err(|e| format!("创建皮肤菜单项失败: {e}"))?;
-        skin_sub = skin_sub.item(&skin_item);
-    }
-    let skin_submenu = skin_sub
-        .build()
-        .map_err(|e| format!("构建皮肤子菜单失败: {e}"))?;
-
-    // 表情与动作互动子菜单
-    let emote_happy = MenuItemBuilder::with_id("pet_menu::emote::happy", "摸头开心 (^^)")
-        .build(app)
-        .map_err(|e| format!("创建互动菜单失败: {e}"))?;
-    let emote_sleep = MenuItemBuilder::with_id("pet_menu::emote::sleep", "呼呼小睡 (Zzz)")
-        .build(app)
-        .map_err(|e| format!("创建互动菜单失败: {e}"))?;
-    let emote_wake = MenuItemBuilder::with_id("pet_menu::emote::wake", "立刻醒来")
-        .build(app)
-        .map_err(|e| format!("创建互动菜单失败: {e}"))?;
-    let emote_submenu = SubmenuBuilder::new(app, "桌宠互动")
-        .item(&emote_happy)
-        .item(&emote_sleep)
-        .item(&emote_wake)
-        .build()
-        .map_err(|e| format!("构建互动子菜单失败: {e}"))?;
-
-    // 快捷开关
-    let bubbles_item =
-        CheckMenuItemBuilder::with_id("pet_menu::toggle_bubbles", "打字飘出按键气泡")
-            .checked(pet_key_bubbles)
-            .build(app)
-            .map_err(|e| format!("创建气泡开关失败: {e}"))?;
-
-    let desk_item =
-        CheckMenuItemBuilder::with_id("pet_menu::toggle_desk", "显示立体键盘与小白鼠")
-            .checked(pet_show_desk)
-            .build(app)
-            .map_err(|e| format!("创建键鼠开关失败: {e}"))?;
-
-    let floating_item =
-        CheckMenuItemBuilder::with_id("pet_menu::toggle_floating", "常驻悬浮窗（不自动收起）")
-            .checked(floating_mode)
-            .build(app)
-            .map_err(|e| format!("创建常驻开关失败: {e}"))?;
-
-    let dnd_item =
-        CheckMenuItemBuilder::with_id("pet_menu::toggle_dnd", "勿扰模式（暂停无感建议）")
-            .checked(dnd_mode)
-            .build(app)
-            .map_err(|e| format!("创建勿扰开关失败: {e}"))?;
-
-    // 尺寸缩放子菜单
-    let mut scale_sub = SubmenuBuilder::new(app, "桌宠尺寸缩放");
-    for &(pct, val) in &[
-        ("80%", 0.80_f64),
-        ("90%", 0.90_f64),
-        ("100% (默认)", 1.00_f64),
-        ("115%", 1.15_f64),
-        ("130%", 1.30_f64),
-    ] {
-        let id = format!("pet_menu::scale::{:.2}", val);
-        let item = CheckMenuItemBuilder::with_id(id, pct)
-            .checked((ui_scale - val).abs() < 0.04)
-            .build(app)
-            .map_err(|e| format!("创建缩放菜单失败: {e}"))?;
-        scale_sub = scale_sub.item(&item);
-    }
-    let scale_submenu = scale_sub
-        .build()
-        .map_err(|e| format!("构建缩放子菜单失败: {e}"))?;
-
-    let reset_pos_item = MenuItemBuilder::with_id("pet_menu::reset_pos", "重置桌宠位置（吸附边缘）")
-        .enabled(has_free_pos)
-        .build(app)
-        .map_err(|e| format!("创建重置位置菜单失败: {e}"))?;
-
-    let open_skins_item =
-        MenuItemBuilder::with_id("pet_menu::open_settings_skins", "皮肤管理与导入...")
-            .build(app)
-            .map_err(|e| format!("创建皮肤管理菜单失败: {e}"))?;
-
-    let open_settings_item = MenuItemBuilder::with_id("pet_menu::open_settings", "打开设置中心...")
-        .build(app)
-        .map_err(|e| format!("创建设置菜单失败: {e}"))?;
-
-    let quit_item = MenuItemBuilder::with_id("pet_menu::quit", "退出程序")
-        .build(app)
-        .map_err(|e| format!("创建退出菜单失败: {e}"))?;
-
-    let menu = MenuBuilder::new(app)
-        .item(&expand_item)
-        .separator()
-        .item(&skin_submenu)
-        .item(&emote_submenu)
-        .separator()
-        .item(&bubbles_item)
-        .item(&desk_item)
-        .item(&floating_item)
-        .item(&dnd_item)
-        .separator()
-        .item(&scale_submenu)
-        .item(&reset_pos_item)
-        .separator()
-        .item(&open_skins_item)
-        .item(&open_settings_item)
-        .separator()
-        .item(&quit_item)
-        .build()
-        .map_err(|e| format!("构建桌宠右键菜单失败: {e}"))?;
-
-    window
-        .popup_menu(&menu)
-        .map_err(|e| format!("弹出桌宠右键菜单失败: {e}"))
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct PetMenuState {
+    pub version: String,
+    pub config: Config,
+    pub skins: Vec<models::SkinSummary>,
+    pub active_skin_name: String,
+    pub active_skin_is_rig: bool,
+    pub active_tasks_count: usize,
+    pub pending_suggestions_count: usize,
+    pub missed_digest_count: usize,
+    pub countdown_running: bool,
 }
 
-/// 处理桌宠右键菜单点击事件（仅响应 pet_menu:: 前缀，避免与系统托盘事件重复触发）
-fn handle_pet_context_menu_event(app: &AppHandle, id: &str) {
-    if !id.starts_with("pet_menu::") {
-        return;
-    }
-
-    if id == "pet_menu::expand" {
-        if let Some(win) = app.get_webview_window("main") {
-            let _ = win.show();
+pub fn build_pet_menu_state(app: &AppHandle) -> PetMenuState {
+    let state = app.state::<AppState>();
+    let cfg = state
+        .config
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    let skins = skin::list_skins(&state.data_dir);
+    let mut active_skin_name = "默认胶囊".to_string();
+    let mut active_skin_is_rig = false;
+    for s in &skins {
+        if s.id == cfg.ui.active_skin {
+            active_skin_name = s.name.clone();
+            active_skin_is_rig = s.has_rig;
         }
-        let _ = app.emit("capsule://force-expand", ());
-        return;
     }
 
-    if let Some(skin_id) = id.strip_prefix("pet_menu::skin::") {
-        let _ = apply_skin_by_id(app, skin_id);
-        return;
-    }
+    let tasks = state.store.list_tasks().unwrap_or_default();
+    let active_tasks_count = tasks
+        .iter()
+        .filter(|t| t.status == models::TaskStatus::Active)
+        .count();
+    let pending_suggestions_count = tasks
+        .iter()
+        .filter(|t| t.status == models::TaskStatus::PendingConfirm)
+        .count();
+    let missed_digest_count = state.missed_digest.list().len();
+    let countdown_running = state
+        .countdown
+        .snapshot(chrono::Local::now().fixed_offset())
+        .map(|s| s.status == models::CountdownStatus::Running)
+        .unwrap_or(false);
 
-    if let Some(emote) = id.strip_prefix("pet_menu::emote::") {
-        let _ = app.emit("capsule://pet-emote", emote.to_string());
-        return;
+    PetMenuState {
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        config: cfg,
+        skins,
+        active_skin_name,
+        active_skin_is_rig,
+        active_tasks_count,
+        pending_suggestions_count,
+        missed_digest_count,
+        countdown_running,
     }
+}
 
-    if id == "pet_menu::toggle_bubbles" || id == "pet_menu::toggle_desk" {
-        let state = app.state::<AppState>();
-        if let Ok(mut guard) = state.config.write() {
-            if id == "pet_menu::toggle_bubbles" {
-                guard.ui.pet_key_bubbles = !guard.ui.pet_key_bubbles;
+pub fn hide_pet_context_menu(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window("pet-menu") {
+        let _ = win.hide();
+    }
+}
+
+fn touch_pet_menu_grace(app: &AppHandle) {
+    if let Ok(mut guard) = app.state::<AppState>().pet_menu_opened_at.lock() {
+        *guard = std::time::Instant::now();
+    }
+}
+
+/// 弹出自定义深色圆角右键浮窗（最上部为提醒胶囊快捷功能，下方为 KuroCat 风格外观/互动/系统面板）
+pub fn show_pet_context_menu(app: &AppHandle) -> Result<(), String> {
+    let main_win = app
+        .get_webview_window("main")
+        .ok_or_else(|| "未找到主胶囊窗口".to_string())?;
+
+    // 读取当前物理光标位置（回退主窗口中心）
+    let (anchor_x, anchor_y) = {
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::Foundation::POINT;
+            use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
+            let mut pt = POINT { x: 0, y: 0 };
+            if unsafe { GetCursorPos(&mut pt) != 0 } {
+                (pt.x, pt.y)
+            } else if let (Ok(pos), Ok(size)) = (main_win.outer_position(), main_win.outer_size()) {
+                (pos.x + (size.width as i32) / 2, pos.y + (size.height as i32) / 2)
             } else {
-                guard.ui.pet_show_desk = !guard.ui.pet_show_desk;
+                (600, 400)
             }
-            let updated = guard.clone();
-            drop(guard);
-            let _ = storage::save_config(&state.data_dir, &updated);
+        }
+        #[cfg(not(windows))]
+        {
+            if let (Ok(pos), Ok(size)) = (main_win.outer_position(), main_win.outer_size()) {
+                (pos.x + (size.width as i32) / 2, pos.y + (size.height as i32) / 2)
+            } else {
+                (600, 400)
+            }
+        }
+    };
+
+    let monitor = find_monitor_at_point(&main_win, anchor_x, anchor_y)
+        .or_else(|| main_win.current_monitor().ok().flatten())
+        .or_else(|| main_win.primary_monitor().ok().flatten());
+
+    let (m_x, m_y, m_w, m_h, sf) = monitor
+        .map(|m| {
+            let p = m.position();
+            let s = m.size();
+            (p.x, p.y, s.width as i32, s.height as i32, m.scale_factor().max(1.0))
+        })
+        .unwrap_or((0, 0, 1920, 1080, 1.0));
+
+    let logical_w = 328.0_f64;
+    let max_logical_h = ((m_h as f64) / sf - 58.0).clamp(420.0, 680.0);
+    let logical_h = 668.0_f64.min(max_logical_h);
+    let phys_w = (logical_w * sf).round() as i32;
+    let phys_h = (logical_h * sf).round() as i32;
+
+    let margin_px = (12.0 * sf).round() as i32;
+    let taskbar_pad = (52.0 * sf).round() as i32;
+    let open_left = anchor_x > m_x + m_w / 2;
+    let raw_x = if open_left {
+        anchor_x - phys_w - margin_px
+    } else {
+        anchor_x + margin_px
+    };
+    let max_x = (m_x + m_w - phys_w - margin_px).max(m_x + margin_px);
+    let pos_x = raw_x.clamp(m_x + margin_px, max_x);
+
+    let raw_y = anchor_y - phys_h / 2;
+    let max_y = (m_y + m_h - phys_h - taskbar_pad).max(m_y + margin_px);
+    let pos_y = raw_y.clamp(m_y + margin_px, max_y);
+
+    touch_pet_menu_grace(app);
+
+    let menu_win = if let Some(existing) = app.get_webview_window("pet-menu") {
+        existing
+    } else {
+        tauri::WebviewWindowBuilder::new(
+            app,
+            "pet-menu",
+            tauri::WebviewUrl::App("pet_menu.html".into()),
+        )
+        .title("Capsule Reminder · 快捷菜单")
+        .inner_size(logical_w, logical_h)
+        .resizable(false)
+        .decorations(false)
+        .transparent(true)
+        .shadow(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .visible(false)
+        .build()
+        .map_err(|e| format!("创建右键快捷浮窗失败: {e}"))?
+    };
+
+    let _ = menu_win.set_size(tauri::Size::Logical(tauri::LogicalSize::new(
+        logical_w, logical_h,
+    )));
+    let _ = menu_win.set_position(tauri::Position::Physical(tauri::PhysicalPosition::new(
+        pos_x, pos_y,
+    )));
+    let _ = menu_win.set_always_on_top(true);
+    let _ = menu_win.show();
+    let _ = menu_win.set_focus();
+
+    let snapshot = build_pet_menu_state(app);
+    let _ = menu_win.emit("capsule://pet-menu-sync", &snapshot);
+    Ok(())
+}
+
+/// 处理右键快捷浮窗的所有交互指令（实时刷新桌宠状态并返回最新菜单快照）
+pub fn handle_pet_menu_action(
+    app: &AppHandle,
+    action: &str,
+    value: Option<serde_json::Value>,
+) -> Result<PetMenuState, String> {
+    match action {
+        "expand_capsule" => {
+            hide_pet_context_menu(app);
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.show();
+            }
+            let _ = app.emit("capsule://open-tasks", ());
+        }
+        "open_countdown" => {
+            hide_pet_context_menu(app);
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.show();
+            }
+            let _ = app.emit("capsule://open-countdown", ());
+        }
+        "open_calendar" => {
+            hide_pet_context_menu(app);
+            open_settings_window_tab(app, Some("calendar".to_string()))?;
+        }
+        "open_settings" => {
+            hide_pet_context_menu(app);
+            open_settings_window_tab(app, None)?;
+        }
+        "open_settings_skins" => {
+            hide_pet_context_menu(app);
+            open_settings_window_tab(app, Some("skins".to_string()))?;
+        }
+        "open_settings_about" => {
+            hide_pet_context_menu(app);
+            open_settings_window_tab(app, Some("about".to_string()))?;
+        }
+        "open_data_dir" => {
+            hide_pet_context_menu(app);
+            let data_dir = app.state::<AppState>().data_dir.clone();
+            opener::open(&data_dir).map_err(|e| format!("打开数据目录失败: {e}"))?;
+        }
+        "switch_skin" => {
+            touch_pet_menu_grace(app);
+            let skin_id = value
+                .as_ref()
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "缺少皮肤 ID".to_string())?;
+            apply_skin_by_id(app, skin_id)?;
+        }
+        "toggle_desk" => {
+            touch_pet_menu_grace(app);
+            let state = app.state::<AppState>();
+            let updated = {
+                let mut guard = state.config.write().map_err(|_| "写入配置锁失败".to_string())?;
+                guard.ui.pet_show_desk = !guard.ui.pet_show_desk;
+                guard.clone()
+            };
+            storage::save_config(&state.data_dir, &updated)?;
             let _ = app.emit("capsule://config-changed", &updated);
         }
-        return;
-    }
-
-    if id == "pet_menu::toggle_floating" {
-        let cur = app
-            .state::<AppState>()
-            .config
-            .read()
-            .map(|c| c.ui.floating_mode)
-            .unwrap_or(false);
-        let _ = apply_floating_mode(app, !cur);
-        return;
-    }
-
-    if id == "pet_menu::toggle_dnd" {
-        let cur = app
-            .state::<AppState>()
-            .config
-            .read()
-            .map(|c| c.fatigue.dnd_mode)
-            .unwrap_or(false);
-        let _ = apply_dnd_mode(app, !cur);
-        return;
-    }
-
-    if let Some(scale_str) = id.strip_prefix("pet_menu::scale::") {
-        if let Ok(val) = scale_str.parse::<f64>() {
+        "toggle_bubbles" => {
+            touch_pet_menu_grace(app);
             let state = app.state::<AppState>();
-            if let Ok(mut guard) = state.config.write() {
-                guard.ui.ui_scale = val.clamp(0.70, 1.50);
-                let updated = guard.clone();
-                drop(guard);
-                let _ = storage::save_config(&state.data_dir, &updated);
-                let cur_mode = state
-                    .window_mode
-                    .read()
-                    .map(|m| m.clone())
-                    .unwrap_or_else(|_| "idle".to_string());
-                let _ = apply_capsule_window_geometry_opts(app, &cur_mode, None, Some(false));
-                let _ = app.emit("capsule://config-changed", &updated);
+            let updated = {
+                let mut guard = state.config.write().map_err(|_| "写入配置锁失败".to_string())?;
+                guard.ui.pet_key_bubbles = !guard.ui.pet_key_bubbles;
+                guard.clone()
             };
+            storage::save_config(&state.data_dir, &updated)?;
+            let _ = app.emit("capsule://config-changed", &updated);
         }
-        return;
-    }
-
-    if id == "pet_menu::reset_pos" {
-        let state = app.state::<AppState>();
-        if let Ok(mut guard) = state.config.write() {
-            guard.ui.pet_x = None;
-            guard.ui.pet_y = None;
-            let updated = guard.clone();
-            drop(guard);
-            let _ = storage::save_config(&state.data_dir, &updated);
+        "set_dock_edge" => {
+            touch_pet_menu_grace(app);
+            let edge = value
+                .as_ref()
+                .and_then(|v| v.as_str())
+                .unwrap_or("right");
+            let normalized = if edge == "left" { "left" } else { "right" };
+            let state = app.state::<AppState>();
+            let updated = {
+                let mut guard = state.config.write().map_err(|_| "写入配置锁失败".to_string())?;
+                guard.ui.dock_edge = normalized.to_string();
+                guard.ui.pet_x = None;
+                guard.ui.pet_y = None;
+                guard.clone()
+            };
+            storage::save_config(&state.data_dir, &updated)?;
+            let cur_mode = state
+                .window_mode
+                .read()
+                .map(|m| m.clone())
+                .unwrap_or_else(|_| "idle".to_string());
+            let _ = apply_capsule_window_geometry_opts(app, &cur_mode, None, Some(false));
+            let _ = app.emit("capsule://config-changed", &updated);
+        }
+        "set_scale" => {
+            touch_pet_menu_grace(app);
+            let raw = value
+                .as_ref()
+                .and_then(|v| v.as_f64())
+                .ok_or_else(|| "无效的缩放比例".to_string())?;
+            let state = app.state::<AppState>();
+            let updated = {
+                let mut guard = state.config.write().map_err(|_| "写入配置锁失败".to_string())?;
+                guard.ui.ui_scale = raw.clamp(0.70, 1.50);
+                guard.clone()
+            };
+            storage::save_config(&state.data_dir, &updated)?;
+            let cur_mode = state
+                .window_mode
+                .read()
+                .map(|m| m.clone())
+                .unwrap_or_else(|_| "idle".to_string());
+            let _ = apply_capsule_window_geometry_opts(app, &cur_mode, None, Some(false));
+            let _ = app.emit("capsule://config-changed", &updated);
+        }
+        "set_opacity" => {
+            touch_pet_menu_grace(app);
+            let raw = value
+                .as_ref()
+                .and_then(|v| v.as_f64())
+                .ok_or_else(|| "无效的不透明度".to_string())?;
+            let state = app.state::<AppState>();
+            let updated = {
+                let mut guard = state.config.write().map_err(|_| "写入配置锁失败".to_string())?;
+                guard.ui.opacity = raw.clamp(0.20, 1.00);
+                guard.clone()
+            };
+            storage::save_config(&state.data_dir, &updated)?;
+            let _ = app.emit("capsule://config-changed", &updated);
+        }
+        "emote" => {
+            touch_pet_menu_grace(app);
+            let emote = value
+                .as_ref()
+                .and_then(|v| v.as_str())
+                .unwrap_or("happy");
+            let _ = app.emit("capsule://pet-emote", emote.to_string());
+        }
+        "reset_pos" => {
+            touch_pet_menu_grace(app);
+            let state = app.state::<AppState>();
+            let updated = {
+                let mut guard = state.config.write().map_err(|_| "写入配置锁失败".to_string())?;
+                guard.ui.pet_x = None;
+                guard.ui.pet_y = None;
+                guard.clone()
+            };
+            storage::save_config(&state.data_dir, &updated)?;
             let _ = apply_capsule_window_geometry_opts(app, "idle", None, Some(false));
             let _ = app.emit("capsule://config-changed", &updated);
         }
-        return;
+        "toggle_dnd" => {
+            touch_pet_menu_grace(app);
+            let cur = app
+                .state::<AppState>()
+                .config
+                .read()
+                .map(|c| c.fatigue.dnd_mode)
+                .unwrap_or(false);
+            let _ = apply_dnd_mode(app, !cur)?;
+        }
+        "toggle_floating" => {
+            touch_pet_menu_grace(app);
+            let cur = app
+                .state::<AppState>()
+                .config
+                .read()
+                .map(|c| c.ui.floating_mode)
+                .unwrap_or(false);
+            let _ = apply_floating_mode(app, !cur)?;
+        }
+        "toggle_click_through" => {
+            touch_pet_menu_grace(app);
+            let cur = app
+                .state::<AppState>()
+                .config
+                .read()
+                .map(|c| c.ui.click_through)
+                .unwrap_or(false);
+            let _ = apply_click_through(app, !cur)?;
+        }
+        "toggle_autostart" => {
+            touch_pet_menu_grace(app);
+            let state = app.state::<AppState>();
+            let updated = {
+                let mut guard = state.config.write().map_err(|_| "写入配置锁失败".to_string())?;
+                guard.system.autostart = !guard.system.autostart;
+                guard.clone()
+            };
+            sync_autostart(app, updated.system.autostart);
+            storage::save_config(&state.data_dir, &updated)?;
+            let _ = rebuild_tray_menu(app);
+            let _ = app.emit("capsule://config-changed", &updated);
+        }
+        "quit" => {
+            app.exit(0);
+        }
+        other => return Err(format!("未知右键菜单动作: {other}")),
     }
 
-    if id == "pet_menu::open_settings_skins" || id == "pet_menu::open_settings" {
-        let app_clone = app.clone();
-        let tab = if id == "pet_menu::open_settings_skins" {
-            Some("skins".to_string())
-        } else {
-            None
-        };
-        tauri::async_runtime::spawn(async move {
-            if open_settings_window(&app_clone).is_ok() {
-                if let Some(t) = tab {
-                    tokio::time::sleep(Duration::from_millis(260)).await;
-                    let _ = app_clone.emit("capsule://settings-select-tab", t);
-                }
-            }
-        });
-        return;
-    }
-
-    if id == "pet_menu::quit" {
-        app.exit(0);
-    }
+    Ok(build_pet_menu_state(app))
 }
 
 #[cfg(windows)]
@@ -1797,9 +1894,6 @@ fn main() {
     };
 
     tauri::Builder::default()
-        .on_menu_event(|app, event| {
-            handle_pet_context_menu_event(app, event.id().as_ref());
-        })
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(
@@ -1914,6 +2008,7 @@ fn main() {
                 last_fast_browser_ext_title: Arc::new(RwLock::new(String::new())),
                 scheduler_wake,
                 hotkey_warning: Arc::new(RwLock::new(None)),
+                pet_menu_opened_at: Arc::new(Mutex::new(std::time::Instant::now())),
             });
 
             let init_height = if first_run { Some(500.0) } else { None };
@@ -1949,13 +2044,28 @@ fn main() {
 
             Ok(())
         })
-        .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                if window.label() == "main" {
+        .on_window_event(|window, event| match event {
+            WindowEvent::CloseRequested { api, .. } => {
+                if window.label() == "main" || window.label() == "pet-menu" {
                     api.prevent_close();
                     let _ = window.hide();
                 }
             }
+            WindowEvent::Focused(false) => {
+                if window.label() == "pet-menu" {
+                    let should_hide = window
+                        .app_handle()
+                        .state::<AppState>()
+                        .pet_menu_opened_at
+                        .lock()
+                        .map(|t| t.elapsed() >= Duration::from_millis(280))
+                        .unwrap_or(true);
+                    if should_hide {
+                        let _ = window.hide();
+                    }
+                }
+            }
+            _ => {}
         })
         .invoke_handler(tauri::generate_handler![
             commands::parse_natural_language,
@@ -1978,6 +2088,9 @@ fn main() {
             commands::install_skin_from_url,
             commands::delete_skin,
             commands::show_pet_context_menu,
+            commands::hide_pet_context_menu,
+            commands::get_pet_menu_state,
+            commands::pet_menu_action,
             commands::set_capsule_window_state,
             commands::set_floating_mode,
             commands::set_click_through,

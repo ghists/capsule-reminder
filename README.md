@@ -37,8 +37,8 @@ Capsule Reminder 是一款面向 Windows 10/11 的超轻量级悬浮胶囊定时
 ## 下载、安装与首次启动说明
 
 ### 1. 获取方式
-- **安装版（推荐）**：下载并运行 `Capsule Reminder_1.1.0_x64-setup.exe`（简体中文安装向导）。
-- **免安装便携版**：下载 `Capsule-Reminder-v1.1.0-windows-x64-portable.zip`，解压整个文件夹后双击 `Capsule Reminder.exe`。
+- **安装版（推荐）**：下载并运行 `Capsule Reminder_1.1.1_x64-setup.exe`（简体中文安装向导）。
+- **免安装便携版**：下载 `Capsule-Reminder-v1.1.1-windows-x64-portable.zip`，解压整个文件夹后双击 `capsule-reminder.exe`。
 
 > **关于 Windows Defender SmartScreen 首次拦截提示**
 > 本项目为个人开源发布、暂未购买商业 EV 代码签名证书，首次运行安装包或可执行文件时，Windows 可能弹出「Windows 已保护你的电脑」蓝色提示窗。请点击 **「更多信息」→「仍要运行」** 即可正常安装或启动。
@@ -73,7 +73,7 @@ Capsule Reminder 是一款面向 Windows 10/11 的超轻量级悬浮胶囊定时
 
 ## 致谢与开源参考（Acknowledgements）
 
-Capsule Reminder `v1.1.0` 新增的可选外挂骨骼桌宠引擎（包括 `layers.json` 15 层部件联动协议、面向猫咪的立体 65% 机械键盘与小白鼠绘制、打字飘出立体键帽气泡与鼠标点击角标、摸头笑眼与右键菜单交互体验）深受优秀开源项目 **[KuroCat](https://github.com/qianyiai/KuroCat)** 的启发与参考，特此向 KuroCat 作者及全体社区贡献者致以诚挚感谢！
+Capsule Reminder `v1.1.x` 新增的可选外挂骨骼桌宠引擎（包括 `layers.json` 15 层部件联动协议、面向猫咪的立体 65% 机械键盘与小白鼠绘制、全键盘按键响应、打字飘出立体键帽气泡与鼠标点击角标、摸头笑眼，以及深色圆角右键快捷浮窗交互视觉）深受优秀开源项目 **[KuroCat](https://github.com/qianyiai/KuroCat)** 的启发与参考，特此向 KuroCat 作者及全体社区贡献者致以诚挚感谢！
 
 - **KuroCat GitHub 仓库**：https://github.com/qianyiai/KuroCat （MIT License，`Copyright (c) 2026 KuroCat Contributors`）
 - **KuroCat 唯一官网**：https://kurocat.org/

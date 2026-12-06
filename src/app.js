@@ -1355,7 +1355,15 @@ function wireWindowAndViewListeners() {
 
   edgePillEl.addEventListener("click", () => {
     if (Date.now() < suppressClickUntil || isDragging) return;
+    invoke("hide_pet_context_menu").catch(() => {});
     if (currentState === "idle") enterState("expand");
+  });
+
+  edgePillEl.addEventListener("contextmenu", (e) => {
+    if (currentState !== "idle" || isDragging) return;
+    e.preventDefault();
+    e.stopPropagation();
+    invoke("show_pet_context_menu").catch((err) => console.error("打开右键快捷浮窗失败", err));
   });
 
   if (petDockEl) {
@@ -1404,6 +1412,7 @@ function wireWindowAndViewListeners() {
 
     petDockEl.addEventListener("click", () => {
       if (Date.now() < suppressClickUntil || isDragging) return;
+      invoke("hide_pet_context_menu").catch(() => {});
       if (currentState === "idle") enterState("expand");
     });
 
@@ -1779,6 +1788,14 @@ async function init() {
   await listen("capsule://force-expand", () => {
     suppressBlurUntil = Date.now() + 1500;
     enterState(isCountdownMode() ? "countdown" : "expand", { focusInput: !isClickThrough() });
+  });
+  await listen("capsule://open-tasks", () => {
+    suppressBlurUntil = Date.now() + 1500;
+    enterState("expand", { subview: "upcoming", focusInput: !isClickThrough() });
+  });
+  await listen("capsule://open-countdown", () => {
+    suppressBlurUntil = Date.now() + 1500;
+    enterState("countdown", { focusInput: false });
   });
   await listen("capsule://countdown-updated", (event) => {
     if (event.payload) {
