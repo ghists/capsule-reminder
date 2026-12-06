@@ -918,6 +918,11 @@ fn emit_notify(
                 "quiet_hours_deferred",
                 "处于免打扰时段，普通提醒已暂存至补报箱",
             ))
+        } else if state.game_hidden.load(std::sync::atomic::Ordering::Acquire) {
+            Some((
+                "game_deferred",
+                "检测到正在运行 PC 游戏，普通提醒已暂存至补报箱",
+            ))
         } else if notify_cfg.defer_normal_in_fullscreen && is_foreground_fullscreen_now() {
             Some((
                 "fullscreen_deferred",

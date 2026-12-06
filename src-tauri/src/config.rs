@@ -122,6 +122,9 @@ pub struct UiConfig {
     /// 手动拖入或固定在屏幕边框的藏匿侧（"none" | "left" | "right"）
     #[serde(default = "default_pet_peek_edge")]
     pub pet_peek_edge: String,
+    /// 检测到前台运行 PC 游戏时自动隐藏桌宠与胶囊窗口（退出或切回桌面自动恢复，默认开启）
+    #[serde(default = "default_true_bool")]
+    pub hide_in_game: bool,
     /// 倒计时紧凑模式
     #[serde(default)]
     pub countdown_mode: bool,
@@ -158,6 +161,7 @@ impl Default for UiConfig {
             pet_show_desk: true,
             pet_auto_peek_secs: default_pet_auto_peek_secs(),
             pet_peek_edge: default_pet_peek_edge(),
+            hide_in_game: true,
             countdown_mode: false,
             ui_scale: default_ui_scale(),
             opacity: default_ui_opacity(),

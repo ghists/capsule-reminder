@@ -877,6 +877,14 @@ pub fn save_config(
         let _ = crate::apply_capsule_window_geometry_opts(&app, &next_mode, None, focus);
     }
 
+    if !config.ui.hide_in_game
+        && state
+            .game_hidden
+            .load(std::sync::atomic::Ordering::Acquire)
+    {
+        crate::apply_game_auto_hide(&app, false, None);
+    }
+
     let _ = crate::rebuild_tray_menu(&app);
     state.scheduler_wake.notify_one();
     let _ = app.emit("capsule://config-changed", &config);
@@ -1005,7 +1013,7 @@ pub async fn install_skin_from_url(
 
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(45))
-        .user_agent("Capsule-Reminder/1.1.3")
+        .user_agent("Capsule-Reminder/1.1.4")
         .build()
         .map_err(|e| format!("初始化网络客户端失败: {e}"))?;
 
@@ -1168,6 +1176,25 @@ pub async fn end_capsule_drag(app: AppHandle) -> Result<Config, String> {
 #[tauri::command]
 pub fn set_pet_auto_peek(app: AppHandle, active: bool) -> Result<String, String> {
     crate::set_pet_auto_peek(&app, active)
+}
+
+#[tauri::command]
+pub fn set_hide_in_game(app: AppHandle, enabled: bool) -> Result<Config, String> {
+    crate::apply_hide_in_game(&app, enabled)
+}
+
+#[tauri::command]
+pub fn get_game_hide_status(app: AppHandle) -> crate::game_detect::GameHideStatusPayload {
+    let state = app.state::<AppState>();
+    let hidden = state
+        .game_hidden
+        .load(std::sync::atomic::Ordering::Acquire);
+    let game_name = state
+        .active_game_name
+        .read()
+        .ok()
+        .and_then(|g| g.clone());
+    crate::game_detect::GameHideStatusPayload { hidden, game_name }
 }
 
 #[tauri::command]

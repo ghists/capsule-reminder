@@ -69,6 +69,7 @@ const posStatusEl = document.getElementById("pm-pos-status");
 const btnResetPosEl = document.getElementById("btn-reset-pos");
 
 const swDndEl = document.getElementById("sw-dnd");
+const swHideInGameEl = document.getElementById("sw-hide-in-game");
 const swFloatingEl = document.getElementById("sw-floating");
 const rowClickThroughEl = document.getElementById("row-click-through");
 const swClickThroughEl = document.getElementById("sw-click-through");
@@ -417,7 +418,7 @@ function renderMenuState(state) {
   brandIconEl.textContent = state.active_skin_is_rig ? "🎀" : ui.active_skin === "default" ? "💊" : "🐾";
   brandTitleEl.textContent = `提醒胶囊 · ${skinName}`;
   brandTitleEl.title = state.active_skin_name || skinName;
-  btnFootAboutEl.textContent = `版本 v${state.version || "1.1.3"}`;
+  btnFootAboutEl.textContent = `版本 v${state.version || "1.1.4"}`;
 
   const dnd = Boolean(fatigue.dnd_mode);
   const floating = Boolean(ui.floating_mode);
@@ -511,6 +512,7 @@ function renderMenuState(state) {
 
   // 系统开关
   setSwitchChecked(swDndEl, dnd);
+  setSwitchChecked(swHideInGameEl, ui.hide_in_game !== false);
   setSwitchChecked(swFloatingEl, floating);
   setSwitchChecked(swClickThroughEl, clickThrough);
   rowClickThroughEl.classList.toggle("is-disabled", !floating);
@@ -808,6 +810,9 @@ btnResetPosEl.addEventListener("click", () => {
 });
 
 swDndEl.addEventListener("click", () => runMenuAction("toggle_dnd"));
+if (swHideInGameEl) {
+  swHideInGameEl.addEventListener("click", () => runMenuAction("toggle_hide_in_game"));
+}
 swFloatingEl.addEventListener("click", () => runMenuAction("toggle_floating"));
 swClickThroughEl.addEventListener("click", () => runMenuAction("toggle_click_through"));
 swAutostartEl.addEventListener("click", () => runMenuAction("toggle_autostart"));

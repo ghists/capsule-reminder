@@ -1661,6 +1661,7 @@ function wireWindowAndViewListeners() {
         pet_show_desk: currentConfig?.ui?.pet_show_desk !== false,
         pet_auto_peek_secs: currentConfig?.ui?.pet_auto_peek_secs ?? 30,
         pet_peek_edge: currentConfig?.ui?.pet_peek_edge || "none",
+        hide_in_game: currentConfig?.ui?.hide_in_game !== false,
         countdown_mode: currentConfig?.ui?.countdown_mode ?? false,
         ui_scale: getUiScale(),
         opacity: getUiOpacity(),
@@ -1868,6 +1869,9 @@ async function init() {
   await listen("capsule://pet-peek-preview", (event) =>
     skinMediaCtrl?.setPetPeekPreview?.(String(event.payload || "none")),
   );
+  await listen("capsule://game-hidden", (event) => {
+    skinMediaCtrl?.setGameHidden?.(Boolean(event.payload?.hidden));
+  });
   window.__capsulePetRigStats = () => skinMediaCtrl?.getPetRigStats?.() || null;
   await listen("capsule://config-changed", (event) => {
     const prevFloating = isFloatingMode();

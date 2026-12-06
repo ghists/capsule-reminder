@@ -290,7 +290,8 @@ pub fn spawn_pet_input_monitor(app: AppHandle) {
                     .read()
                     .map(|c| c.ui.floating_mode)
                     .unwrap_or(false);
-                is_pet && is_idle && !is_floating
+                let is_game_hidden = state.game_hidden.load(std::sync::atomic::Ordering::Acquire);
+                is_pet && is_idle && !is_floating && !is_game_hidden
             };
 
             if !active {

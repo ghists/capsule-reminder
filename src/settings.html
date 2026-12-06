@@ -215,6 +215,14 @@
                 <input id="cfg-countdown-mode" type="checkbox" />
               </label>
 
+              <label class="switch-row">
+                <div>
+                  <div class="switch-title">打游戏自动隐藏（反作弊安全）</div>
+                  <div class="switch-sub">检测到前台运行 PC 游戏时自动隐藏桌宠与胶囊并暂停渲染与键鼠轮询，退出或切回桌面约 2 秒自动恢复，普通提醒暂存补报箱</div>
+                </div>
+                <input id="cfg-hide-in-game" type="checkbox" checked />
+              </label>
+
               <div class="field">
                 <span>停靠屏幕边缘（贴边模式生效，可直接拖动到左/右任意高度）</span>
                 <div class="segmented" id="edge-segmented">
@@ -1179,7 +1187,7 @@
               <div class="section-bar">
                 <div>
                   <span class="card-label">Capsule Reminder</span>
-                  <span class="value-pill" id="about-version-pill">v1.1.3</span>
+                  <span class="value-pill" id="about-version-pill">v1.1.4</span>
                 </div>
                 <button type="button" class="btn-ghost btn-xs" id="btn-refresh-diagnostics">刷新诊断</button>
               </div>

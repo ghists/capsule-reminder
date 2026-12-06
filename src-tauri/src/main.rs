@@ -7,6 +7,7 @@ mod config;
 mod countdown;
 mod executor;
 mod fatigue;
+mod game_detect;
 mod history;
 mod holidays;
 mod ics;
@@ -86,6 +87,12 @@ pub struct AppState {
     pub pet_drag_peek_preview: Arc<Mutex<String>>,
     /// 桌宠因长时间不打字自动缩边前记住的原位置（再次打字时自动滑回原位）
     pub pet_auto_peek_saved_pos: Arc<Mutex<Option<(i32, i32)>>>,
+    /// 当前是否因检测到前台运行 PC 游戏而处于自动隐藏态
+    pub game_hidden: Arc<AtomicBool>,
+    /// 本次进入游戏隐藏态时是否实际隐藏了原本可见的主窗口（避免覆盖用户手动隐藏）
+    pub game_did_hide_window: Arc<AtomicBool>,
+    /// 当前识别到的前台游戏显示名称（仅用于状态反馈）
+    pub active_game_name: Arc<RwLock<Option<String>>>,
 }
 
 /// 解析当前生效的缓存与历史存储根目录
@@ -512,15 +519,20 @@ pub fn apply_capsule_window_geometry_opts(
         }
     }
 
+    let is_game_hidden = state.game_hidden.load(Ordering::Acquire);
+
     if effective_mode == "suggest"
         || effective_mode == "toast"
         || effective_mode == "alert"
         || effective_mode == "launch"
     {
-        // 到期弹窗/建议/轻提示即便处于悬浮穿透模式也必须临时可点击，且禁止抢占前台焦点
+        // 到期弹窗/建议/轻提示即便处于悬浮穿透模式也必须临时可点击，且禁止抢占前台焦点；
+        // 打游戏自动隐藏期间禁止被动轻建议/Toast/执行气泡弹窗打断游戏，仅放行紧急 alert 提醒
         let _ = window.set_ignore_cursor_events(false);
         set_window_no_activate(&window, true);
-        show_window_no_activate(&window);
+        if !is_game_hidden || effective_mode == "alert" {
+            show_window_no_activate(&window);
+        }
     } else if ui_cfg.floating_mode {
         set_window_no_activate(&window, false);
         if focus_override == Some(true) && !ui_cfg.click_through {
@@ -530,7 +542,9 @@ pub fn apply_capsule_window_geometry_opts(
             let _ = window.set_focus();
         } else {
             let _ = window.set_ignore_cursor_events(ui_cfg.click_through);
-            show_window_no_activate(&window);
+            if !is_game_hidden {
+                show_window_no_activate(&window);
+            }
         }
     } else {
         let _ = window.set_ignore_cursor_events(false);
@@ -541,13 +555,15 @@ pub fn apply_capsule_window_geometry_opts(
                     let _ = window.show();
                     let _ = window.set_always_on_top(true);
                     let _ = window.set_focus();
-                } else {
+                } else if !is_game_hidden {
                     show_window_no_activate(&window);
                 }
             }
             _ => {
                 set_window_no_activate(&window, false);
-                let _ = window.set_always_on_top(true);
+                if !is_game_hidden {
+                    let _ = window.set_always_on_top(true);
+                }
             }
         }
     }
@@ -1222,6 +1238,62 @@ pub fn apply_dnd_mode(app: &AppHandle, enabled: bool) -> Result<Config, String> 
     Ok(updated_cfg)
 }
 
+/// 响应 PC 游戏前后台切换：进入游戏时自动隐藏主窗口与右键浮窗并通知前端暂停渲染，退出或切回桌面自动无焦点恢复
+pub fn apply_game_auto_hide(app: &AppHandle, hidden: bool, game_name: Option<String>) {
+    let state = app.state::<AppState>();
+    let prev_hidden = state.game_hidden.swap(hidden, Ordering::AcqRel);
+    if let Ok(mut guard) = state.active_game_name.write() {
+        *guard = if hidden { game_name.clone() } else { None };
+    }
+
+    if hidden {
+        hide_pet_context_menu(app);
+        if let Some(win) = app.get_webview_window("main") {
+            let was_visible = win.is_visible().unwrap_or(true);
+            if was_visible {
+                state.game_did_hide_window.store(true, Ordering::Release);
+            }
+            let _ = win.hide();
+        }
+    } else {
+        let should_restore = state.game_did_hide_window.swap(false, Ordering::AcqRel);
+        if should_restore {
+            if let Some(win) = app.get_webview_window("main") {
+                show_window_no_activate(&win);
+                let _ = win.set_always_on_top(true);
+            }
+        }
+    }
+
+    if prev_hidden != hidden {
+        let _ = app.emit(
+            "capsule://game-hidden",
+            game_detect::GameHideStatusPayload { hidden, game_name },
+        );
+    }
+}
+
+/// 切换「打游戏自动隐藏」开关并持久化（关闭时立即解除游戏隐藏态）
+pub fn apply_hide_in_game(app: &AppHandle, enabled: bool) -> Result<Config, String> {
+    let state = app.state::<AppState>();
+    let updated_cfg = {
+        let mut guard = state
+            .config
+            .write()
+            .map_err(|_| "写入配置锁失败".to_string())?;
+        guard.ui.hide_in_game = enabled;
+        guard.validate()?;
+        guard.clone()
+    };
+    storage::save_config(&state.data_dir, &updated_cfg)?;
+    if !enabled && state.game_hidden.load(Ordering::Acquire) {
+        apply_game_auto_hide(app, false, None);
+    }
+    let _ = rebuild_tray_menu(app);
+    let _ = app.emit("capsule://config-changed", &updated_cfg);
+    Ok(updated_cfg)
+}
+
 /// 按需懒创建并聚焦独立设置窗口（支持指定直达页签如 `calendar`，关闭时直接销毁释放 WebView 内存）
 pub fn open_settings_window(app: &AppHandle) -> Result<(), String> {
     open_settings_window_tab(app, None)
@@ -1426,7 +1498,15 @@ pub fn apply_skin_by_id(app: &AppHandle, skin_id: &str) -> Result<SkinPayload, S
 /// 构建并刷新系统托盘菜单（含显示/隐藏、悬浮窗/穿透/倒计时切换、皮肤子菜单、自启、目录、退出）
 pub fn rebuild_tray_menu(app: &AppHandle) -> Result<(), String> {
     let state = app.state::<AppState>();
-    let (active_skin, autostart_enabled, floating_mode, click_through, countdown_mode, dnd_mode) = {
+    let (
+        active_skin,
+        autostart_enabled,
+        floating_mode,
+        click_through,
+        countdown_mode,
+        dnd_mode,
+        hide_in_game,
+    ) = {
         let guard = state
             .config
             .read()
@@ -1438,6 +1518,7 @@ pub fn rebuild_tray_menu(app: &AppHandle) -> Result<(), String> {
             guard.ui.click_through,
             guard.ui.countdown_mode,
             guard.fatigue.dnd_mode,
+            guard.ui.hide_in_game,
         )
     };
 
@@ -1467,6 +1548,11 @@ pub fn rebuild_tray_menu(app: &AppHandle) -> Result<(), String> {
         .checked(dnd_mode)
         .build(app)
         .map_err(|e| format!("创建勿扰菜单项失败: {e}"))?;
+
+    let hide_game_item = CheckMenuItemBuilder::with_id("toggle_hide_in_game", "打游戏自动隐藏")
+        .checked(hide_in_game)
+        .build(app)
+        .map_err(|e| format!("创建游戏隐藏菜单项失败: {e}"))?;
 
     let settings_item = MenuItemBuilder::with_id("open_settings", "打开设置...")
         .build(app)
@@ -1514,6 +1600,7 @@ pub fn rebuild_tray_menu(app: &AppHandle) -> Result<(), String> {
         .item(&click_through_item)
         .item(&countdown_item)
         .item(&dnd_item)
+        .item(&hide_game_item)
         .separator()
         .item(&settings_item)
         .item(&skin_submenu)
@@ -1592,6 +1679,16 @@ fn setup_tray(app: &AppHandle) -> Result<(), String> {
                     .unwrap_or(false);
                 if let Err(e) = apply_dnd_mode(app, !cur) {
                     eprintln!("[tray] 切换勿扰模式失败: {e}");
+                }
+            } else if id == "toggle_hide_in_game" {
+                let cur = app
+                    .state::<AppState>()
+                    .config
+                    .read()
+                    .map(|c| c.ui.hide_in_game)
+                    .unwrap_or(true);
+                if let Err(e) = apply_hide_in_game(app, !cur) {
+                    eprintln!("[tray] 切换打游戏自动隐藏失败: {e}");
                 }
             } else if id == "toggle_capsule" {
                 if let Some(win) = app.get_webview_window("main") {
@@ -1687,6 +1784,8 @@ pub struct PetMenuState {
     pub countdown: models::CountdownState,
     pub upcoming_tasks: Vec<models::Task>,
     pub pending_suggestions: Vec<models::Task>,
+    pub game_hidden: bool,
+    pub active_game_name: Option<String>,
 }
 
 pub fn build_pet_menu_state(app: &AppHandle) -> PetMenuState {
@@ -1740,6 +1839,13 @@ pub fn build_pet_menu_state(app: &AppHandle) -> PetMenuState {
         .unwrap_or_default();
     let countdown_running = countdown.status == models::CountdownStatus::Running;
 
+    let game_hidden = state.game_hidden.load(Ordering::Acquire);
+    let active_game_name = state
+        .active_game_name
+        .read()
+        .ok()
+        .and_then(|g| g.clone());
+
     PetMenuState {
         version: env!("CARGO_PKG_VERSION").to_string(),
         active_skin_id: cfg.ui.active_skin.clone(),
@@ -1755,6 +1861,8 @@ pub fn build_pet_menu_state(app: &AppHandle) -> PetMenuState {
         countdown,
         upcoming_tasks,
         pending_suggestions,
+        game_hidden,
+        active_game_name,
     }
 }
 
@@ -2137,6 +2245,16 @@ pub fn handle_pet_menu_action(
                 .unwrap_or(false);
             let _ = apply_dnd_mode(app, !cur)?;
         }
+        "toggle_hide_in_game" => {
+            touch_pet_menu_grace(app);
+            let cur = app
+                .state::<AppState>()
+                .config
+                .read()
+                .map(|c| c.ui.hide_in_game)
+                .unwrap_or(true);
+            let _ = apply_hide_in_game(app, !cur)?;
+        }
         "toggle_floating" => {
             touch_pet_menu_grace(app);
             let cur = app
@@ -2452,6 +2570,9 @@ fn main() {
                 pet_menu_dragging: Arc::new(AtomicBool::new(false)),
                 pet_drag_peek_preview: Arc::new(Mutex::new("none".to_string())),
                 pet_auto_peek_saved_pos: Arc::new(Mutex::new(None)),
+                game_hidden: Arc::new(AtomicBool::new(false)),
+                game_did_hide_window: Arc::new(AtomicBool::new(false)),
+                active_game_name: Arc::new(RwLock::new(None)),
             });
 
             #[cfg(windows)]
@@ -2481,6 +2602,7 @@ fn main() {
             ingest_server::spawn_ingest_server(handle.clone());
             sensors::spawn_sensors(handle.clone());
             pet_input::spawn_pet_input_monitor(handle.clone());
+            game_detect::spawn_game_hide_monitor(handle.clone());
 
             #[cfg(windows)]
             {
@@ -2585,6 +2707,8 @@ fn main() {
             commands::update_capsule_drag,
             commands::end_capsule_drag,
             commands::set_pet_auto_peek,
+            commands::set_hide_in_game,
+            commands::get_game_hide_status,
             commands::open_data_dir,
             commands::open_skins_dir,
             commands::open_settings_window,

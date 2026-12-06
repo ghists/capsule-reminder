@@ -33,6 +33,7 @@ export function createSkinMediaController({
   let currentSkin = null;
   let currentPetPose = "idle";
   let spritePeekPreview = "none";
+  let gameHidden = false;
 
   function syncSpritePeekAttr() {
     if (!capsuleEl) return;
@@ -68,8 +69,15 @@ export function createSkinMediaController({
     if (!petRigEngine) return;
     const floating = Boolean(getCurrentConfig()?.ui?.floating_mode);
     const resizing = capsuleEl?.dataset?.petResizing === "true";
-    const showRig = isRigMode() && getCurrentState() === "idle" && !floating && !resizing;
+    const showRig = isRigMode() && getCurrentState() === "idle" && !floating && !resizing && !gameHidden;
     petRigEngine.setVisible(showRig);
+  }
+
+  function setGameHidden(hidden) {
+    const next = Boolean(hidden);
+    if (next === gameHidden) return;
+    gameHidden = next;
+    syncPetRigVisibility();
   }
 
   function renderPetSprite(poseOverride = null) {
@@ -395,6 +403,7 @@ export function createSkinMediaController({
     onPetInputPulse,
     syncPetRigVisibility,
     syncPetRuntimeConfig,
+    setGameHidden,
     setPetPeekPreview,
     triggerPetEmote,
     getPetRigStats,

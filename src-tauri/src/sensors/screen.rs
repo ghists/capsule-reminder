@@ -570,7 +570,13 @@ pub fn spawn_screen_sensor(app: AppHandle) {
                 continue;
             };
 
-            if !sensors_cfg.screen_enabled || dnd_mode {
+            if !sensors_cfg.screen_enabled
+                || dnd_mode
+                || app
+                    .state::<crate::AppState>()
+                    .game_hidden
+                    .load(std::sync::atomic::Ordering::Acquire)
+            {
                 focused_hwnd = 0;
                 focused_title.clear();
                 force_fresh_tab = false;
