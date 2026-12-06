@@ -261,6 +261,61 @@
 
         <!-- Tab 2: 互动 -->
         <div class="pm-tab-panel" data-panel="interact" hidden>
+          <section class="pm-card pm-games-card">
+            <div class="pm-card-head">
+              <div class="pm-card-title-wrap">
+                <span class="pm-card-title">桌面互动小游戏</span>
+                <span class="pm-affinity-badge" id="pm-affinity-badge">Lv.1 初次见面</span>
+              </div>
+              <span class="pm-snack-pill" id="pm-snack-pill">🐟 3</span>
+            </div>
+
+            <div class="pm-game-grid">
+              <button type="button" class="pm-game-btn" data-pet-game="treat">
+                <span class="pm-game-ico" aria-hidden="true">🐟</span>
+                <span class="pm-game-name">喂猫条</span>
+                <span class="pm-game-sub">嘴边舔舔涨好感</span>
+              </button>
+              <button type="button" class="pm-game-btn" data-pet-game="laser">
+                <span class="pm-game-ico" aria-hidden="true">🔴</span>
+                <span class="pm-game-name">逗猫激光</span>
+                <span class="pm-game-sub">追红点出爪猛扑</span>
+              </button>
+              <button type="button" class="pm-game-btn" data-pet-game="fishing">
+                <span class="pm-game-ico" aria-hidden="true">🎣</span>
+                <span class="pm-game-name">桌面钓鱼</span>
+                <span class="pm-game-sub">收线钓图鉴皇冠</span>
+              </button>
+              <button type="button" class="pm-game-btn" data-pet-game="whack">
+                <span class="pm-game-ico" aria-hidden="true">⚡</span>
+                <span class="pm-game-name">接小鱼干</span>
+                <span class="pm-game-sub">20秒手速刷高分</span>
+              </button>
+            </div>
+
+            <div class="pm-flavor-row">
+              <span class="pm-flavor-label">猫条口味</span>
+              <div class="pm-flavor-pills" role="radiogroup" aria-label="猫条口味">
+                <button type="button" class="pm-flavor-pill is-active" data-flavor="tuna" title="金枪鱼猫条">🐟 金枪鱼</button>
+                <button type="button" class="pm-flavor-pill" data-flavor="chicken" title="鲜鸡肉猫条">🍗 鲜鸡肉</button>
+                <button type="button" class="pm-flavor-pill" data-flavor="salmon" title="三文鱼猫条">🍣 三文鱼</button>
+                <button type="button" class="pm-flavor-pill" data-flavor="lobster" title="鲜龙虾猫条">🦞 龙虾</button>
+              </div>
+            </div>
+
+            <div class="pm-game-stats-bar" id="pm-game-stats-bar">
+              喂食 0 · 钓鱼 0 · 激光连扑 0 · 接鱼最高 0
+            </div>
+
+            <div class="pm-action-row">
+              <button type="button" class="pm-wide-btn" id="btn-feed-snack">🐟 投喂小鱼干 (+12)</button>
+              <button type="button" class="pm-wide-btn" id="btn-toggle-crown" disabled>👑 皇冠未解锁</button>
+            </div>
+            <button type="button" class="pm-wide-btn pm-stop-game-btn" id="btn-stop-pet-game" hidden>
+              结束当前小游戏
+            </button>
+          </section>
+
           <section class="pm-card">
             <div class="pm-card-head">
               <span class="pm-card-title">表情与动作</span>
@@ -382,7 +437,7 @@
       <!-- 底部操作栏 -->
       <footer class="pm-footer">
         <button type="button" class="pm-foot-btn pm-foot-accent" id="btn-foot-skins">皮肤管理</button>
-        <button type="button" class="pm-foot-btn pm-foot-mid" id="btn-foot-about">版本 v1.1.5</button>
+        <button type="button" class="pm-foot-btn pm-foot-mid" id="btn-foot-about">版本 v1.2.0</button>
         <button type="button" class="pm-foot-btn pm-foot-danger" id="btn-foot-quit">退出</button>
       </footer>
     </div>

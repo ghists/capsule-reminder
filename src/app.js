@@ -16,6 +16,7 @@ import { setupPointerDrag } from "./capsule/pointer_drag.js";
 const tauriGlobal = window.__TAURI__;
 const invoke = (cmd, args = {}) => tauriGlobal.core.invoke(cmd, args);
 const listen = (eventName, handler) => tauriGlobal.event.listen(eventName, handler);
+const emit = (eventName, payload) => tauriGlobal.event.emit(eventName, payload);
 const convertFileSrc = (path) => tauriGlobal.core.convertFileSrc(path);
 
 const capsuleEl = document.getElementById("capsule");
@@ -24,6 +25,9 @@ const petDockEl = document.getElementById("pet-dock");
 const petRigCanvasEl = document.getElementById("pet-rig-canvas");
 const petSpriteEl = document.getElementById("pet-sprite");
 const petInboxBadgeEl = document.getElementById("pet-inbox-badge");
+const petGameHudEl = document.getElementById("pet-game-hud");
+const petGameHudLabelEl = document.getElementById("pet-game-hud-label");
+const btnPetGameExitEl = document.getElementById("btn-pet-game-exit");
 const capsulePanelEl = document.getElementById("capsule-panel");
 const btnModeTasksEl = document.getElementById("btn-mode-tasks");
 const btnModeCountdownEl = document.getElementById("btn-mode-countdown");
@@ -1020,6 +1024,8 @@ function wireControllers() {
       petDockEl,
       petRigCanvasEl,
       petSpriteEl,
+      petGameHudEl,
+      petGameHudLabelEl,
       avatarSlotEl: document.getElementById("skin-avatar-slot"),
       skinAudioEl: document.getElementById("skin-audio"),
       skinStyleEl: document.getElementById("skin-theme-style"),
@@ -1032,6 +1038,9 @@ function wireControllers() {
     setSubview,
     showExpandStatus,
     focusInput: () => nlInputEl.focus(),
+    onPetGameStateChange: (snap) => {
+      emit("capsule://pet-game-sync", snap).catch(() => {});
+    },
   });
 
   taskViewsCtrl = createTaskViewsController({
@@ -1262,6 +1271,7 @@ function wireControllers() {
       skinMediaCtrl?.setPetDragging(false);
       skinMediaCtrl?.onPetHover(isPointerInside && currentState === "idle");
     },
+    isPetGameActive: () => skinMediaCtrl?.isPetGameActive?.() || false,
   });
 
   alertQueueCtrl = createAlertQueueController({
@@ -1423,8 +1433,26 @@ function wireWindowAndViewListeners() {
       }
     });
 
-    petDockEl.addEventListener("click", () => {
+    if (btnPetGameExitEl) {
+      btnPetGameExitEl.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        skinMediaCtrl?.handlePetGameCommand?.({ cmd: "stop" });
+      });
+    }
+
+    petDockEl.addEventListener("click", (e) => {
       if (Date.now() < suppressClickUntil || isDragging) return;
+      if (e.target instanceof Element && e.target.closest("#pet-game-hud")) return;
+      if (currentState === "idle" && skinMediaCtrl?.isPetGameActive?.()) {
+        const rect = petDockEl.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) {
+          const nx = (e.clientX - rect.left) / rect.width;
+          const ny = (e.clientY - rect.top) / rect.height;
+          skinMediaCtrl.onPetGameClick(nx, ny);
+        }
+        return;
+      }
       invoke("hide_pet_context_menu").catch(() => {});
       if (currentState === "idle") enterState("expand");
     });
@@ -1454,6 +1482,12 @@ function wireWindowAndViewListeners() {
 
   window.addEventListener("keydown", (e) => {
     if (countdownCtrl?.isEditingInline()) return;
+    if (currentState === "idle" && skinMediaCtrl?.isPetGameActive?.()) {
+      if (skinMediaCtrl.onPetGameKey(e.key)) {
+        e.preventDefault();
+        return;
+      }
+    }
     if (e.key === "Escape") {
       if (currentState === "expand" && currentSubview !== "upcoming") {
         const retView = currentSubview === "edit" ? taskFormsCtrl?.getEditReturnSubview() : "upcoming";
@@ -1866,6 +1900,17 @@ async function init() {
   await listen("capsule://skin-changed", (event) => skinMediaCtrl?.applySkinPayload(event.payload));
   await listen("capsule://pet-input", (event) => skinMediaCtrl?.onPetInputPulse(event.payload));
   await listen("capsule://pet-emote", (event) => skinMediaCtrl?.triggerPetEmote?.(String(event.payload || "happy")));
+  await listen("capsule://pet-game", async (event) => {
+    const payload = event.payload || {};
+    if (payload.cmd === "start" && currentState !== "idle" && !isFloatingMode()) {
+      await enterState("idle");
+      setTimeout(() => {
+        skinMediaCtrl?.handlePetGameCommand?.(payload);
+      }, 260);
+      return;
+    }
+    skinMediaCtrl?.handlePetGameCommand?.(payload);
+  });
   await listen("capsule://pet-peek-preview", (event) =>
     skinMediaCtrl?.setPetPeekPreview?.(String(event.payload || "none")),
   );

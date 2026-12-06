@@ -1,6 +1,6 @@
 [package]
 name = "capsule-reminder"
-version = "1.1.5"
+version = "1.2.0"
 description = "极轻量纯本地贴边智能提醒与无感条件预警胶囊"
 authors = ["Capsule Reminder"]
 edition = "2021"

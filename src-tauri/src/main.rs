@@ -2190,6 +2190,25 @@ pub fn handle_pet_menu_action(
                 .unwrap_or("happy");
             let _ = app.emit("capsule://pet-emote", emote.to_string());
         }
+        "pet_game" => {
+            let cmd = value
+                .as_ref()
+                .and_then(|v| v.get("cmd"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if cmd == "start" {
+                hide_pet_context_menu(app);
+                if !app.state::<AppState>().game_hidden.load(Ordering::Acquire) {
+                    if let Some(win) = app.get_webview_window("main") {
+                        show_window_no_activate(&win);
+                    }
+                }
+            } else {
+                touch_pet_menu_grace(app);
+            }
+            let payload = value.unwrap_or_else(|| serde_json::json!({}));
+            let _ = app.emit("capsule://pet-game", payload);
+        }
         "reset_pos" => {
             touch_pet_menu_grace(app);
             let state = app.state::<AppState>();

@@ -10,23 +10,44 @@ export function createSkinMediaController({
   setSubview,
   showExpandStatus,
   focusInput,
+  onPetGameStateChange = null,
 }) {
   const {
     capsuleEl,
     petDockEl,
     petRigCanvasEl,
     petSpriteEl,
+    petGameHudEl,
+    petGameHudLabelEl,
     avatarSlotEl,
     skinAudioEl,
     skinStyleEl,
     skinListEl,
   } = elements;
+
+  function syncGameHudUi(snap) {
+    const active = Boolean(snap?.activeGame);
+    if (capsuleEl) {
+      capsuleEl.dataset.petGame = active ? String(snap.activeGame) : "";
+    }
+    if (petGameHudEl) {
+      petGameHudEl.hidden = !active;
+    }
+    if (petGameHudLabelEl && active) {
+      petGameHudLabelEl.textContent = snap.activeLabel || "互动中";
+    }
+  }
+
   const petRigEngine = petRigCanvasEl
     ? createPetRigEngine({
         canvasEl: petRigCanvasEl,
         convertFileSrc,
         onAutoPeekChange: (active) =>
           invoke("set_pet_auto_peek", { active: Boolean(active) }).catch(() => "none"),
+        onGameStateChange: (snap) => {
+          syncGameHudUi(snap);
+          onPetGameStateChange?.(snap);
+        },
       })
     : null;
 
@@ -232,6 +253,29 @@ export function createSkinMediaController({
     return petRigEngine?.getStats() || null;
   }
 
+  function handlePetGameCommand(payload) {
+    if (!isRigMode() || !petRigEngine) return null;
+    const snap = petRigEngine.handleGameCommand(payload);
+    syncGameHudUi(snap);
+    return snap;
+  }
+
+  function isPetGameActive() {
+    return Boolean(isRigMode() && petRigEngine?.isGameActive?.());
+  }
+
+  function onPetGameClick(normX, normY) {
+    return Boolean(isRigMode() && petRigEngine?.onGameClick?.(normX, normY));
+  }
+
+  function onPetGameKey(key) {
+    return Boolean(isRigMode() && petRigEngine?.onGameKey?.(key));
+  }
+
+  function getPetGameSnapshot() {
+    return petRigEngine?.getGameSnapshot?.() || null;
+  }
+
   function renderSkinAvatar(state) {
     syncPetRigVisibility();
     const assets = currentSkin?.assets;
@@ -407,6 +451,11 @@ export function createSkinMediaController({
     setPetPeekPreview,
     triggerPetEmote,
     getPetRigStats,
+    handlePetGameCommand,
+    isPetGameActive,
+    onPetGameClick,
+    onPetGameKey,
+    getPetGameSnapshot,
     renderPetSprite,
     renderSkinAvatar,
     applySkinPayload,

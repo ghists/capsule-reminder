@@ -1,6 +1,8 @@
-// 兼容 KuroCat layers.json 协议的 15 层 2D 骨骼活体桌宠渲染引擎（含立体 65% 机械键盘与联动小白鼠）
+// 兼容 KuroCat layers.json 协议的 15 层 2D 骨骼活体桌宠渲染引擎（含立体 65% 机械键盘、小白鼠与 4 款桌面互动小游戏）
 // 特性：眼神跟随全局鼠标、自然眨眼、摸头弯弯笑眼/腮红/飘爱心、尾巴/呆毛/侧马尾/耳坠物理摆动、
-//       立体 65% 机械键盘实时亮灯、小白鼠位移与左右键高亮、左右小猫爪精准拍键与握鼠标、久置打盹、零方框发光
+//       立体 65% 机械键盘实时亮灯、小白鼠位移与左右键高亮、左右小猫爪精准拍键与握鼠标、久置打盹、
+//       喂猫条/逗猫激光/桌面钓鱼/接小鱼干互动小游戏、头顶小皇冠装扮、零方框发光
+import { createPetGameController } from "./pet_games.js";
 
 const KB_TOTAL_ROWS = 5;
 const KB_TOTAL_UNITS = 16;
@@ -128,8 +130,18 @@ function deskWidthScale(localY) {
   return 0.94 + ((localY + KB_HEIGHT * 0.5) / KB_HEIGHT) * 0.09;
 }
 
-export function createPetRigEngine({ canvasEl, convertFileSrc, onAutoPeekChange = null }) {
+export function createPetRigEngine({
+  canvasEl,
+  convertFileSrc,
+  onAutoPeekChange = null,
+  onGameStateChange = null,
+}) {
   const ctx = canvasEl ? canvasEl.getContext("2d") : null;
+  const gameCtrl = createPetGameController({
+    onStateChange: (snap) => onGameStateChange?.(snap),
+  });
+  let lastStageCssW = 248;
+  let lastStageCssH = 242;
 
   let rig = null;
   let rigSig = "";
@@ -461,6 +473,41 @@ export function createPetRigEngine({ canvasEl, convertFileSrc, onAutoPeekChange 
     rafId = requestAnimationFrame(tick);
   }
 
+  function normToStage(normX, normY) {
+    const cssW = Math.max(1, lastStageCssW);
+    const cssH = Math.max(1, lastStageCssH);
+    const uniformScale = Math.min((cssW * 0.94) / STAGE_W, (cssH * 0.94) / STAGE_H);
+    const offsetX = (cssW - STAGE_W * uniformScale) * 0.5;
+    const offsetY = (cssH - STAGE_H * uniformScale) * 0.5;
+    const px = normX * cssW;
+    const py = normY * cssH;
+    return {
+      x: (px - offsetX) / Math.max(0.001, uniformScale),
+      y: (py - offsetY) / Math.max(0.001, uniformScale),
+    };
+  }
+
+  const rigGameHooks = {
+    onHappy: (boost = 0.72) => {
+      lastActivityAt = performance.now();
+      sleepAmount = 0;
+      petEnergy = Math.max(petEnergy, boost);
+      earTwitchL = Math.max(earTwitchL, 0.75);
+      earTwitchR = Math.max(earTwitchR, 0.75);
+      if (boost >= 0.88) spawnHeart(headPivot.x, bounds.y + 72);
+    },
+    onPawTarget: (side, stageX, stageY, hit = true) => {
+      const now = performance.now();
+      lastActivityAt = now;
+      const paw = side === "left" ? leftPaw : rightPaw;
+      paw.mode = "key";
+      paw.tx = stageX;
+      paw.ty = stageY;
+      paw.lastAt = now;
+      if (hit) paw.impact = 1.0;
+    },
+  };
+
   function setVisible(nextVisible) {
     visible = Boolean(nextVisible);
     if (visible && layers.length > 0) {
@@ -473,6 +520,9 @@ export function createPetRigEngine({ canvasEl, convertFileSrc, onAutoPeekChange 
       isDragging = false;
       petEnergy = 0;
       squintAmount = 0;
+      if (gameCtrl.isActive()) {
+        gameCtrl.stop();
+      }
       if (autoPeekActive) {
         autoPeekActive = false;
         peekAmount = manualPeekEdge !== "none" ? 1 : 0;
@@ -521,8 +571,12 @@ export function createPetRigEngine({ canvasEl, convertFileSrc, onAutoPeekChange 
     isHovering = Boolean(inside);
     if (isHovering) {
       lastActivityAt = performance.now();
-      petEnergy = Math.max(petEnergy, 0.28);
-      earTwitchL = Math.max(earTwitchL, 0.45);
+      if (!gameCtrl.isActive()) {
+        petEnergy = Math.max(petEnergy, 0.28);
+        earTwitchL = Math.max(earTwitchL, 0.45);
+      }
+    } else {
+      gameCtrl.handlePointerLeave();
     }
   }
 
@@ -542,6 +596,12 @@ export function createPetRigEngine({ canvasEl, convertFileSrc, onAutoPeekChange 
   function onPointerPet(normX, normY, moveDistPx) {
     const now = performance.now();
     lastActivityAt = now;
+    if (gameCtrl.isActive()) {
+      lastPetMoveAt = now;
+      const pt = normToStage(normX, normY);
+      gameCtrl.handlePointerMove(pt.x, pt.y);
+      return;
+    }
     targetLookX = Math.max(-1, Math.min(1, (normX - 0.5) * 1.9));
     targetLookY = Math.max(-1, Math.min(1, (normY - 0.42) * 1.7));
 
@@ -559,6 +619,54 @@ export function createPetRigEngine({ canvasEl, convertFileSrc, onAutoPeekChange 
         spawnHeart(headPivot.x + (normX - 0.5) * 160, bounds.y + 72);
       }
     }
+  }
+
+  function onGameClick(normX, normY) {
+    if (!gameCtrl.isActive()) return false;
+    const pt = normToStage(normX, normY);
+    return gameCtrl.handleClick(pt.x, pt.y, rigGameHooks);
+  }
+
+  function onGameKey(key) {
+    if (!gameCtrl.isActive()) return false;
+    return gameCtrl.handleKeyAction(key, rigGameHooks);
+  }
+
+  function handleGameCommand(payload = {}) {
+    const cmd = String(payload?.cmd || "").toLowerCase();
+    const now = performance.now();
+    lastActivityAt = now;
+    lastKeyTapAt = now;
+    forceSleepUntil = 0;
+    sleepAmount = 0;
+
+    if (cmd === "start") {
+      exitAutoPeekIfNeeded();
+      const ok = gameCtrl.start(String(payload.game || ""), { flavor: payload.flavor });
+      if (ok) ensureRunning();
+      return gameCtrl.getSnapshot();
+    }
+    if (cmd === "stop") {
+      gameCtrl.stop();
+      return gameCtrl.getSnapshot();
+    }
+    if (cmd === "set_flavor") {
+      gameCtrl.setTreatFlavor(String(payload.flavor || "tuna"));
+      return gameCtrl.getSnapshot();
+    }
+    if (cmd === "feed_snack") {
+      const res = gameCtrl.feedQuickSnack();
+      if (res.ok) {
+        exitAutoPeekIfNeeded();
+        triggerHappyBurst(0.95);
+      }
+      return { ...gameCtrl.getSnapshot(), snackResult: res };
+    }
+    if (cmd === "toggle_crown") {
+      gameCtrl.toggleCrown();
+      return gameCtrl.getSnapshot();
+    }
+    return gameCtrl.getSnapshot();
   }
 
   function triggerHappyBurst(durationBoost = 0.85) {
@@ -1374,10 +1482,13 @@ export function createPetRigEngine({ canvasEl, convertFileSrc, onAutoPeekChange 
     rafId = null;
     if (!visible || !layers.length || !ctx || !canvasEl) return;
 
-    // 闲置不打字自动缩进边框检测（参考 KuroCat；仅在正在主动摸头/移鼠交互时暂缓，静止停在窗口上的光标不会永久阻挡）
+    const gameActive = gameCtrl.isActive();
+
+    // 闲置不打字自动缩进边框检测（参考 KuroCat；互动小游戏期间或主动摸头时暂缓）
     const activePettingHoldMs = Math.min(2500, Math.max(400, autoPeekSecs * 800));
     const activelyInteractingWithPet = isHovering && now - lastPetMoveAt < activePettingHoldMs;
     if (
+      !gameActive &&
       autoPeekSecs > 0 &&
       manualPeekEdge === "none" &&
       peekPreviewEdge === "none" &&
@@ -1401,11 +1512,12 @@ export function createPetRigEngine({ canvasEl, convertFileSrc, onAutoPeekChange 
       }
     }
 
-    const wantPeek = peekPreviewEdge !== "none" || manualPeekEdge !== "none" || autoPeekActive ? 1 : 0;
+    const wantPeek = !gameActive && (peekPreviewEdge !== "none" || manualPeekEdge !== "none" || autoPeekActive) ? 1 : 0;
     const peekAnimating = Math.abs(wantPeek - peekAmount) > 0.004 || Math.abs((isHovering && wantPeek ? 1 : 0) - peekHover) > 0.01;
 
-    // 自适应帧率节流：活跃互动满 60 FPS，静置呼吸降为 24 FPS，打盹态降为 12 FPS，显著降低 GPU/渲染进程内存与功耗
+    // 自适应帧率节流：活跃互动与小游戏满 60 FPS，静置呼吸降为 24 FPS，打盹态降为 12 FPS
     const isInteractive =
+      gameActive ||
       isHovering ||
       isDragging ||
       peekAnimating ||
@@ -1431,6 +1543,13 @@ export function createPetRigEngine({ canvasEl, convertFileSrc, onAutoPeekChange 
     lastFrameMs = now;
     elapsed += dt;
 
+    const gameFrame = gameCtrl.update(dt, now, rigGameHooks);
+    if (gameFrame?.gazeOverride) {
+      targetLookX = gameFrame.gazeOverride.lookX;
+      targetLookY = gameFrame.gazeOverride.lookY;
+      targetHeadTilt = gameFrame.gazeOverride.headTilt;
+    }
+
     peekAmount += (wantPeek - peekAmount) * Math.min(1, dt * (wantPeek ? 7.5 : 10.5));
     const targetPeekHover = wantPeek > 0 && isHovering && !isDragging ? 1 : 0;
     peekHover += (targetPeekHover - peekHover) * Math.min(1, dt * 11.0);
@@ -1439,7 +1558,7 @@ export function createPetRigEngine({ canvasEl, convertFileSrc, onAutoPeekChange 
     const idleSecs = (now - lastActivityAt) / 1000;
     const forcedSleep = forceSleepUntil > now;
     const targetSleep =
-      wantPeek > 0 ? 0 : forcedSleep || (!isHovering && !isDragging && idleSecs > 75) ? 1 : 0;
+      gameActive || wantPeek > 0 ? 0 : forcedSleep || (!isHovering && !isDragging && idleSecs > 75) ? 1 : 0;
     sleepAmount += (targetSleep - sleepAmount) * Math.min(1, dt * (targetSleep > 0 ? (forcedSleep ? 3.2 : 0.8) : 6.0));
 
     if (!isHovering) {
@@ -1573,6 +1692,8 @@ export function createPetRigEngine({ canvasEl, convertFileSrc, onAutoPeekChange 
       return;
     }
     const { cssW, cssH } = dims;
+    lastStageCssW = cssW;
+    lastStageCssH = cssH;
     // 防御极端瞬态窗口变形（如展开/收回切换中），跳过脏尺寸帧避免画面突然拉大再缩小
     if (cssW < 24 || cssH < 24 || cssH / cssW > 1.55) {
       rafId = requestAnimationFrame(tick);
@@ -1643,8 +1764,9 @@ export function createPetRigEngine({ canvasEl, convertFileSrc, onAutoPeekChange 
     let stageRightEdge = cssW;
     let stageMidY = cssH * 0.5;
 
-    if (showDesk) {
-      // 完整 KuroCat 420x408 舞台视口：先绘桌面小白鼠与 65% 机械键盘，再将 15 层骨骼猫稳稳叠放其后
+    const useStageSpace = showDesk || gameActive;
+    if (useStageSpace) {
+      // 完整 KuroCat 420x408 舞台视口：先绘桌面键鼠或小游戏背景（鱼塘/洞口），再叠放 15 层骨骼猫
       const uniformScale = Math.min((cssW * 0.94) / STAGE_W, (cssH * 0.94) / STAGE_H);
       const offsetX = (cssW - STAGE_W * uniformScale) * 0.5;
       const offsetY = (cssH - STAGE_H * uniformScale) * 0.5;
@@ -1657,8 +1779,8 @@ export function createPetRigEngine({ canvasEl, convertFileSrc, onAutoPeekChange 
       stageMidY = (cssH * 0.5 - offsetY) / safeS;
 
       const accent = getAccentColor();
-      // Layer 1：桌面小白鼠与 65% 立体机械键盘（拖动悬空时略淡化；缩进边框探头时平滑滑下淡出）
-      if (peekP < 0.72) {
+      // Layer 1：桌面小白鼠与 65% 立体机械键盘（小游戏接管桌面或缩进边框时自动隐藏）
+      if (showDesk && !gameFrame?.hideDesk && peekP < 0.72) {
         ctx.save();
         const dragAlpha = isDragging ? 0.25 : 1;
         const peekAlpha = Math.max(0, 1 - peekP * 1.45);
@@ -1669,6 +1791,9 @@ export function createPetRigEngine({ canvasEl, convertFileSrc, onAutoPeekChange 
         drawMiniMouse(accent);
         drawKeyboard(uniformScale * (window.devicePixelRatio || 1), accent);
         ctx.restore();
+      }
+      if (gameActive) {
+        gameCtrl.drawBackLayer(ctx);
       }
 
       k = CAT_HEIGHT / bounds.h;
@@ -1688,13 +1813,13 @@ export function createPetRigEngine({ canvasEl, convertFileSrc, onAutoPeekChange 
       stageMidY = cssH * 0.5;
     }
 
-    // 舞台坐标 -> rig 1024 坐标转换，使小猫爪精确落到对应按键与小白鼠上方
+    // 舞台坐标 -> rig 1024 坐标转换，使小猫爪精确落到对应按键、小白鼠或小游戏互动目标上方
     const toRigX = (sx) => (sx - centerX) / (k * squashX) + bounds.x + bounds.w * 0.5;
     const toRigY = (sy) => (sy - baseY) / (k * squashY) + bounds.y + bounds.h - bodyShiftY;
-    const leftRigTx = showDesk ? toRigX(leftPaw.x) : leftPaw.x;
-    const leftRigTy = showDesk ? toRigY(leftPaw.y) : leftPaw.y;
-    const rightRigTx = showDesk ? toRigX(rightPaw.x) : rightPaw.x;
-    const rightRigTy = showDesk ? toRigY(rightPaw.y) : rightPaw.y;
+    const leftRigTx = useStageSpace ? toRigX(leftPaw.x) : leftPaw.x;
+    const leftRigTy = useStageSpace ? toRigY(leftPaw.y) : leftPaw.y;
+    const rightRigTx = useStageSpace ? toRigX(rightPaw.x) : rightPaw.x;
+    const rightRigTy = useStageSpace ? toRigY(rightPaw.y) : rightPaw.y;
     const pawPeekFade = Math.max(0, 1 - peekP * 2.8);
 
     // Layer 2：15 层骨骼猫咪与从蝴蝶结下方伸出的小猫爪（贴边缩进时平滑旋转 66° 贴墙探头！）
@@ -1838,6 +1963,14 @@ export function createPetRigEngine({ canvasEl, convertFileSrc, onAutoPeekChange 
       ctx.restore();
     }
 
+    // 若已解锁并开启佩戴，在头部坐标系内绘制跟随歪头/呼吸的迷你金色皇冠
+    ctx.save();
+    ctx.translate(hp.x + headShiftX, hp.y + headShiftY);
+    ctx.rotate(headAngle);
+    ctx.translate(-hp.x, -hp.y);
+    gameCtrl.drawHeadCrown(ctx, hp);
+    ctx.restore();
+
     for (const p of hearts) {
       drawHeartShape(p.x, p.y, p.size, p.color, Math.min(1, p.life * 1.4));
     }
@@ -1866,9 +1999,14 @@ export function createPetRigEngine({ canvasEl, convertFileSrc, onAutoPeekChange 
       drawEdgePeekPaws(edgeX, stageMidY, isLeft, peekP, breath);
     }
 
-    // Layer 3：打字立体键帽气泡与鼠标点击角标（始终绘制在最上层，贴边藏匿时自动隐去）
-    if (showKeyBubbles && !isDragging && peekP < 0.35 && (bubbles.length > 0 || mouseBadges.length > 0)) {
-      if (!showDesk) {
+    // Layer 2.6：桌面互动小游戏前景道具层（猫条 / 激光点 / 鱼竿与收线条 / 冒出的小鱼与得分飘字）
+    if (gameActive) {
+      gameCtrl.drawFrontLayer(ctx);
+    }
+
+    // Layer 3：打字立体键帽气泡与鼠标点击角标（始终绘制在最上层，贴边藏匿或游玩小游戏时自动隐去）
+    if (showKeyBubbles && !isDragging && !gameActive && peekP < 0.35 && (bubbles.length > 0 || mouseBadges.length > 0)) {
+      if (!useStageSpace) {
         const uniformScale = Math.min((cssW * 0.94) / STAGE_W, (cssH * 0.94) / STAGE_H);
         const offsetX = (cssW - STAGE_W * uniformScale) * 0.5;
         const offsetY = (cssH - STAGE_H * uniformScale) * 0.5;
@@ -1901,6 +2039,11 @@ export function createPetRigEngine({ canvasEl, convertFileSrc, onAutoPeekChange 
     onPointerPet,
     onInputPulse,
     triggerHappyBurst,
+    handleGameCommand,
+    onGameClick,
+    onGameKey,
+    isGameActive: () => gameCtrl.isActive(),
+    getGameSnapshot: () => gameCtrl.getSnapshot(),
     getStats: () => ({
       totalLayers: layers.length,
       loadedLayers: layers.filter((l) => l.ready && texReady(l.img)).length,
@@ -1928,6 +2071,8 @@ export function createPetRigEngine({ canvasEl, convertFileSrc, onAutoPeekChange 
       manualPeekEdge,
       autoPeekSecs,
       isHovering,
+      activeGame: gameCtrl.getActiveGame(),
+      gameSnapshot: gameCtrl.getSnapshot(),
     }),
   };
 }

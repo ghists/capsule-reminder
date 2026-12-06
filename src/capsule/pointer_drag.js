@@ -14,6 +14,7 @@ export function setupPointerDrag({
   scheduleLeaveCollapse,
   onDragStart,
   onDragEnd,
+  isPetGameActive = null,
 }) {
   let active = false;
   let started = false;
@@ -31,6 +32,7 @@ export function setupPointerDrag({
     if (!(target instanceof Element)) return;
 
     if (getCurrentState() === "idle") {
+      if (isPetGameActive?.() || target.closest("#pet-game-hud")) return;
       if (!target.closest("#edge-pill, #pet-dock, #capsule")) return;
     } else {
       const onHandle = Boolean(target.closest("#drag-handle"));

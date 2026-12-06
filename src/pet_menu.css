@@ -1069,6 +1069,138 @@ body {
 }
 
 /* 互动与系统按钮 */
+.pm-games-card {
+  gap: 7px;
+}
+
+.pm-affinity-badge {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--pm-accent-text);
+  background: var(--pm-accent);
+  border-radius: 999px;
+  padding: 1px 6px;
+}
+
+.pm-snack-pill {
+  font-size: 10.8px;
+  font-weight: 700;
+  color: var(--pm-text);
+  background: color-mix(in srgb, var(--pm-accent) 16%, transparent);
+  border: 1px solid color-mix(in srgb, var(--pm-accent) 36%, transparent);
+  border-radius: 999px;
+  padding: 1px 7px;
+  font-variant-numeric: tabular-nums;
+}
+
+.pm-game-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.pm-game-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 7px 9px;
+  border-radius: 10px;
+  border: 1px solid var(--pm-border);
+  background: color-mix(in srgb, var(--pm-text) 4%, transparent);
+  color: var(--pm-text);
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, transform 0.1s ease;
+}
+
+.pm-game-btn:hover {
+  background: color-mix(in srgb, var(--pm-accent) 18%, transparent);
+  border-color: color-mix(in srgb, var(--pm-accent) 48%, transparent);
+}
+
+.pm-game-btn.is-active {
+  background: color-mix(in srgb, var(--pm-accent) 24%, transparent);
+  border-color: var(--pm-accent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--pm-accent) 32%, transparent);
+}
+
+.pm-game-btn:active {
+  transform: scale(0.97);
+}
+
+.pm-game-ico {
+  font-size: 15px;
+  line-height: 1;
+}
+
+.pm-game-name {
+  font-size: 11.8px;
+  font-weight: 700;
+  color: var(--pm-text);
+}
+
+.pm-game-sub {
+  font-size: 10.2px;
+  color: var(--pm-muted);
+}
+
+.pm-flavor-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.pm-flavor-label {
+  flex-shrink: 0;
+  font-size: 10.8px;
+  color: var(--pm-muted);
+}
+
+.pm-flavor-pills {
+  display: flex;
+  gap: 4px;
+  flex-wrap: nowrap;
+}
+
+.pm-flavor-pill {
+  padding: 2px 5px;
+  border-radius: 6px;
+  border: 1px solid var(--pm-border);
+  background: color-mix(in srgb, var(--pm-text) 4%, transparent);
+  color: var(--pm-muted);
+  font-family: inherit;
+  font-size: 10px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.pm-flavor-pill.is-active {
+  background: var(--pm-accent);
+  border-color: var(--pm-accent);
+  color: var(--pm-accent-text);
+}
+
+.pm-game-stats-bar {
+  font-size: 10.4px;
+  color: var(--pm-muted);
+  text-align: center;
+  padding: 4px 6px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--pm-text) 4%, transparent);
+  font-variant-numeric: tabular-nums;
+}
+
+.pm-stop-game-btn {
+  border-color: var(--pm-danger-border);
+  background: var(--pm-danger-bg);
+  color: var(--pm-danger);
+}
+
 .pm-emote-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));

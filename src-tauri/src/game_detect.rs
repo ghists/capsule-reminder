@@ -459,6 +459,7 @@ impl GameHideTracker {
         Self::default()
     }
 
+    #[cfg(test)]
     pub fn is_hidden(&self) -> bool {
         self.hidden
     }

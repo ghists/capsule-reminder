@@ -1,4 +1,6 @@
-// Capsule Reminder v1.1.2 右键快捷控制浮窗逻辑（内嵌实时提醒胶囊 + 可拖动 + 皮肤主题与装饰同步）
+// Capsule Reminder v1.2.0 右键快捷控制浮窗逻辑（内嵌实时提醒胶囊 + 4款互动小游戏中心 + 可拖动 + 皮肤主题同步）
+import { loadPetGameProgress, getAffinityInfo } from "./capsule/pet_games.js";
+
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 const { getCurrentWindow } = window.__TAURI__.window;
@@ -62,6 +64,14 @@ const rangeOpacityEl = document.getElementById("range-opacity");
 const lblOpacityValEl = document.getElementById("lbl-opacity-val");
 
 const rigModeTagEl = document.getElementById("pm-rig-mode-tag");
+const affinityBadgeEl = document.getElementById("pm-affinity-badge");
+const snackPillEl = document.getElementById("pm-snack-pill");
+const gameBtns = Array.from(document.querySelectorAll(".pm-game-btn[data-pet-game]"));
+const flavorBtns = Array.from(document.querySelectorAll(".pm-flavor-pill[data-flavor]"));
+const gameStatsBarEl = document.getElementById("pm-game-stats-bar");
+const btnFeedSnackEl = document.getElementById("btn-feed-snack");
+const btnToggleCrownEl = document.getElementById("btn-toggle-crown");
+const btnStopPetGameEl = document.getElementById("btn-stop-pet-game");
 const emoteBtns = Array.from(document.querySelectorAll(".pm-emote-btn[data-emote]"));
 const autoPeekBtns = Array.from(document.querySelectorAll(".pm-seg-btn[data-autopeek]"));
 const btnTogglePeekEl = document.getElementById("btn-toggle-peek");
@@ -92,6 +102,53 @@ let isScanning = false;
 let isParsing = false;
 let activeCapMode = "tasks";
 let lastAppliedThemeKey = "";
+let activePetGame = null;
+let selectedTreatFlavor = loadPetGameProgress().lastFlavor || "tuna";
+
+function renderPetGameSection(snap = null) {
+  const prog = snap?.progress || loadPetGameProgress();
+  const aff = snap?.affinity || getAffinityInfo(prog.affinity);
+  if (snap && "activeGame" in snap) {
+    activePetGame = snap.activeGame || null;
+  }
+  if (snap?.treatFlavor || prog.lastFlavor) {
+    selectedTreatFlavor = snap?.treatFlavor || prog.lastFlavor || "tuna";
+  }
+
+  if (affinityBadgeEl) {
+    affinityBadgeEl.textContent = `Lv.${aff.level} ${aff.title}`;
+    affinityBadgeEl.title = aff.nextMin
+      ? `亲密度 ${aff.points}/${aff.nextMin}`
+      : `亲密度 ${aff.points}（已满级）`;
+  }
+  if (snackPillEl) {
+    snackPillEl.textContent = `🐟 ${prog.fishSnacks ?? 0}`;
+  }
+  for (const btn of gameBtns) {
+    btn.classList.toggle("is-active", Boolean(activePetGame && btn.dataset.petGame === activePetGame));
+  }
+  for (const btn of flavorBtns) {
+    btn.classList.toggle("is-active", btn.dataset.flavor === selectedTreatFlavor);
+  }
+  if (gameStatsBarEl) {
+    gameStatsBarEl.textContent = `喂食 ${prog.treatsFed || 0} · 钓鱼 ${prog.fishCaught || 0} · 激光连扑 ${prog.laserBestCombo || 0} · 接鱼最高 ${prog.whackBestScore || 0}`;
+  }
+  if (btnFeedSnackEl) {
+    btnFeedSnackEl.disabled = (prog.fishSnacks || 0) <= 0;
+  }
+  if (btnToggleCrownEl) {
+    if (prog.crownUnlocked) {
+      btnToggleCrownEl.disabled = false;
+      btnToggleCrownEl.textContent = prog.wearCrown ? "👑 摘下小皇冠" : "👑 佩戴小皇冠";
+    } else {
+      btnToggleCrownEl.disabled = true;
+      btnToggleCrownEl.textContent = "👑 钓皇冠/Lv.4解锁";
+    }
+  }
+  if (btnStopPetGameEl) {
+    btnStopPetGameEl.hidden = !activePetGame;
+  }
+}
 
 function setSwitchChecked(el, checked) {
   if (!el) return;
@@ -418,7 +475,7 @@ function renderMenuState(state) {
   brandIconEl.textContent = state.active_skin_is_rig ? "🎀" : ui.active_skin === "default" ? "💊" : "🐾";
   brandTitleEl.textContent = `提醒胶囊 · ${skinName}`;
   brandTitleEl.title = state.active_skin_name || skinName;
-  btnFootAboutEl.textContent = `版本 v${state.version || "1.1.5"}`;
+  btnFootAboutEl.textContent = `版本 v${state.version || "1.2.0"}`;
 
   const dnd = Boolean(fatigue.dnd_mode);
   const floating = Boolean(ui.floating_mode);
@@ -489,6 +546,7 @@ function renderMenuState(state) {
   updateRangeVisual(rangeOpacityEl, lblOpacityValEl, opacityPct, 25, 100);
 
   // 互动页状态
+  renderPetGameSection();
   const autoPeekSecs = Number.isFinite(Number(ui.pet_auto_peek_secs)) ? Number(ui.pet_auto_peek_secs) : 30;
   const peekEdge = ui.pet_peek_edge === "left" || ui.pet_peek_edge === "right" ? ui.pet_peek_edge : "none";
   for (const btn of autoPeekBtns) {
@@ -782,6 +840,59 @@ rangeOpacityEl.addEventListener("input", () => {
   }, 30);
 });
 
+for (const btn of gameBtns) {
+  btn.addEventListener("click", () => {
+    if (!menuState?.active_skin_is_rig) {
+      showInlineToast("请先在「外观」页切换为骨骼桌宠皮肤再畅玩互动小游戏~", "warn", 2600);
+      return;
+    }
+    const game = btn.dataset.petGame;
+    runMenuAction("pet_game", {
+      cmd: "start",
+      game,
+      flavor: selectedTreatFlavor,
+    });
+  });
+}
+
+for (const btn of flavorBtns) {
+  btn.addEventListener("click", () => {
+    const flavor = btn.dataset.flavor || "tuna";
+    selectedTreatFlavor = flavor;
+    for (const b of flavorBtns) {
+      b.classList.toggle("is-active", b.dataset.flavor === flavor);
+    }
+    runMenuAction("pet_game", { cmd: "set_flavor", flavor });
+    showInlineToast(`已选择${btn.textContent.trim()}口味`, "ok", 1400);
+  });
+}
+
+if (btnFeedSnackEl) {
+  btnFeedSnackEl.addEventListener("click", () => {
+    if (!menuState?.active_skin_is_rig) {
+      showInlineToast("切换为骨骼桌宠即可喂小鱼干互动~", "warn", 2200);
+      return;
+    }
+    runMenuAction("pet_game", { cmd: "feed_snack" });
+    showInlineToast("已投喂小鱼干 🐟 亲密度 +12", "ok", 1800);
+  });
+}
+
+if (btnToggleCrownEl) {
+  btnToggleCrownEl.addEventListener("click", () => {
+    runMenuAction("pet_game", { cmd: "toggle_crown" });
+  });
+}
+
+if (btnStopPetGameEl) {
+  btnStopPetGameEl.addEventListener("click", () => {
+    activePetGame = null;
+    runMenuAction("pet_game", { cmd: "stop" });
+    renderPetGameSection();
+    showInlineToast("已结束互动小游戏", "info", 1500);
+  });
+}
+
 for (const btn of emoteBtns) {
   btn.addEventListener("click", () => {
     runMenuAction("emote", btn.dataset.emote);
@@ -860,6 +971,9 @@ setInterval(() => {
   await listen("capsule://config-changed", () => refreshMenuState());
   await listen("capsule://skin-changed", () => refreshMenuState());
   await listen("capsule://tasks-changed", () => refreshMenuState());
+  await listen("capsule://pet-game-sync", (event) => {
+    renderPetGameSection(event.payload || null);
+  });
   await listen("capsule://countdown-updated", (event) => {
     if (menuState && event.payload) {
       menuState.countdown = event.payload;

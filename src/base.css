@@ -217,6 +217,64 @@ body {
   background: var(--danger-color, #ef4444);
 }
 
+/* 桌宠互动小游戏极简右上角退出药丸（仅游戏中显示） */
+.pet-game-hud {
+  position: absolute;
+  top: 4px;
+  right: 6px;
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 5px 2px 8px;
+  border-radius: 999px;
+  background: rgba(15, 20, 30, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  color: #f8fafc;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.2;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.35);
+}
+
+.pet-game-hud-label {
+  white-space: nowrap;
+}
+
+.pet-game-exit-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 17px;
+  height: 17px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.16);
+  color: #ffffff;
+  font-size: 10px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background 0.12s ease;
+}
+
+.pet-game-exit-btn:hover {
+  background: rgba(244, 63, 94, 0.82);
+}
+
+#capsule[data-pet-game="treat"] .pet-dock {
+  cursor: none;
+}
+
+#capsule[data-pet-game="laser"] .pet-dock {
+  cursor: crosshair;
+}
+
+#capsule[data-pet-game="fishing"] .pet-dock,
+#capsule[data-pet-game="whack"] .pet-dock {
+  cursor: pointer;
+}
+
 @keyframes pet-breathe {
   0%,
   100% {
