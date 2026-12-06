@@ -505,17 +505,26 @@ export function createPetRigEngine({ canvasEl, convertFileSrc }) {
     }
   }
 
-  function spawnKeyBubble(slotIdx, now) {
+  function spawnKeyBubble(slotIdx, now, overrideLabel = null) {
     if (!showKeyBubbles) return;
     const key = KEYBOARD_65_KEYS[slotIdx];
     if (!key) return;
     const pt = showDesk
       ? getKeyStageCenter(slotIdx)
       : { x: STAGE_W * 0.5 + (Math.random() - 0.5) * 140, y: STAGE_H * 0.68 };
-    const isSpace = key.id === "space";
-    const label = isSpace ? "" : key.id === "enter" ? "Enter" : key.id === "bksp" ? "Bksp" : key.label;
+    const hasOverride = typeof overrideLabel === "string";
+    const isSpace = hasOverride ? overrideLabel === "" && key.id === "space" : key.id === "space";
+    const label = isSpace
+      ? ""
+      : hasOverride
+        ? overrideLabel
+        : key.id === "enter"
+          ? "Enter"
+          : key.id === "bksp"
+            ? "Bksp"
+            : key.label;
     bubbles.push({
-      x: Math.max(28, Math.min(STAGE_W - 28, pt.x + (Math.random() - 0.5) * 16)),
+      x: Math.max(36, Math.min(STAGE_W - 36, pt.x + (Math.random() - 0.5) * 16)),
       y: pt.y - 14,
       vx: (Math.random() - 0.5) * 26,
       vy: -68 - Math.random() * 24,
@@ -646,7 +655,7 @@ export function createPetRigEngine({ canvasEl, convertFileSrc }) {
       ctx.stroke();
 
       ctx.font = '800 9.5px "Segoe UI", system-ui, sans-serif';
-      ctx.fillStyle = b.label === "RMB" ? "#ffffff" : "#14161a";
+      ctx.fillStyle = b.label === "RMB" || b.label === "MB4" || b.label === "MB5" ? "#ffffff" : "#14161a";
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       ctx.fillText(b.label, 0, -0.3);
@@ -677,11 +686,38 @@ export function createPetRigEngine({ canvasEl, convertFileSrc }) {
     mouseMiddleDown = Boolean(pulse.mouse_middle);
 
     const accent = getAccentColor();
-    if (mouseLeftDown && !prevL) spawnMouseBadge("LMB", accent, now);
-    if (mouseRightDown && !prevR) spawnMouseBadge("RMB", "#fb7185", now);
-    if (mouseMiddleDown && !prevM) spawnMouseBadge("MMB", "#fbbf24", now);
+    const mouseTaps = Array.isArray(pulse.mouse_taps) ? pulse.mouse_taps : null;
+    if (mouseTaps && mouseTaps.length > 0) {
+      for (const btn of mouseTaps) {
+        if (btn === "LMB") {
+          spawnMouseBadge("LMB", accent, now);
+          mouseLeftPress = Math.max(mouseLeftPress, 0.95);
+        } else if (btn === "RMB") {
+          spawnMouseBadge("RMB", "#fb7185", now);
+          mouseRightPress = Math.max(mouseRightPress, 0.95);
+        } else if (btn === "MMB") {
+          spawnMouseBadge("MMB", "#fbbf24", now);
+          mouseMiddlePress = Math.max(mouseMiddlePress, 0.95);
+        } else if (btn === "MB4") {
+          spawnMouseBadge("MB4", "#60a5fa", now);
+        } else if (btn === "MB5") {
+          spawnMouseBadge("MB5", "#a78bfa", now);
+        }
+      }
+    } else {
+      if (mouseLeftDown && !prevL) spawnMouseBadge("LMB", accent, now);
+      if (mouseRightDown && !prevR) spawnMouseBadge("RMB", "#fb7185", now);
+      if (mouseMiddleDown && !prevM) spawnMouseBadge("MMB", "#fbbf24", now);
+    }
 
-    const mouseActive = Boolean(pulse.mouse_moved || pulse.mouse_tap || mouseLeftDown || mouseRightDown || mouseMiddleDown);
+    const mouseActive = Boolean(
+      pulse.mouse_moved ||
+        pulse.mouse_tap ||
+        pulse.mouse_down ||
+        mouseLeftDown ||
+        mouseRightDown ||
+        mouseMiddleDown,
+    );
     if (mouseActive) {
       forceSleepUntil = 0;
       lastMouseActiveAt = now;
@@ -699,8 +735,11 @@ export function createPetRigEngine({ canvasEl, convertFileSrc }) {
     }
 
     const tappedSlots = Array.isArray(pulse.tapped_slots) ? pulse.tapped_slots : [];
-    for (const s of tappedSlots) {
-      spawnKeyBubble(s, now);
+    const tappedLabels = Array.isArray(pulse.tapped_labels) ? pulse.tapped_labels : null;
+    for (let i = 0; i < tappedSlots.length; i++) {
+      const s = tappedSlots[i];
+      const overrideLabel = tappedLabels && i < tappedLabels.length ? tappedLabels[i] : null;
+      spawnKeyBubble(s, now, overrideLabel);
     }
     const hadKeyTap = tappedSlots.length > 0 || Boolean(pulse.left_tap || pulse.right_tap);
     if (hadKeyTap || pulse.mouse_tap) {
@@ -1199,14 +1238,26 @@ export function createPetRigEngine({ canvasEl, convertFileSrc }) {
     mouseRightPress += ((mouseRightDown ? 1 : 0) - mouseRightPress) * Math.min(1, dt * 22);
     mouseMiddlePress += ((mouseMiddleDown ? 1 : 0) - mouseMiddlePress) * Math.min(1, dt * 22);
 
-    // 4. 左右小猫爪目标更新（左爪实时追踪鼠标或左手键，右爪追踪右手键）
+    // 4. 左右小猫爪目标更新（左爪实时追踪鼠标或屏幕左半区键，右爪追踪屏幕右半区键；长按保持落爪）
+    let heldLeftKey = false;
+    let heldRightKey = false;
+    if (showDesk) {
+      for (let i = 0; i < keyHeld.length; i++) {
+        if (!keyHeld[i]) continue;
+        const pt = getKeyStageCenter(i);
+        if (pt.x < CAT_CENTER_X) heldLeftKey = true;
+        else heldRightKey = true;
+      }
+    }
     if (showDesk && leftPaw.mode === "mouse") {
       leftPaw.tx = MOUSE_BASE_X + mouseOx + (mouseLeftDown ? 5.5 : mouseRightDown ? -5.5 : 1.5);
       leftPaw.ty = MOUSE_BASE_Y + mouseOy + 2 + (mouseLeftDown || mouseRightDown ? 3.5 : 0);
     }
     const leftHoldWindow = leftPaw.mode === "mouse" ? 1400 : 320;
     const wantLeftActive =
-      showPaws && !isDragging && (now - leftPaw.lastAt < leftHoldWindow || mouseLeftDown || mouseRightDown)
+      showPaws &&
+      !isDragging &&
+      (now - leftPaw.lastAt < leftHoldWindow || mouseLeftDown || mouseRightDown || heldLeftKey)
         ? 1
         : 0;
     leftPaw.active += (wantLeftActive - leftPaw.active) * Math.min(1, dt * (wantLeftActive ? 22 : 8));
@@ -1214,7 +1265,8 @@ export function createPetRigEngine({ canvasEl, convertFileSrc }) {
     leftPaw.x += (leftPaw.tx - leftPaw.x) * Math.min(1, dt * 28);
     leftPaw.y += (leftPaw.ty - leftPaw.y) * Math.min(1, dt * 28);
 
-    const wantRightActive = showPaws && !isDragging && now - rightPaw.lastAt < 320 ? 1 : 0;
+    const wantRightActive =
+      showPaws && !isDragging && (now - rightPaw.lastAt < 320 || heldRightKey) ? 1 : 0;
     rightPaw.active += (wantRightActive - rightPaw.active) * Math.min(1, dt * (wantRightActive ? 22 : 8));
     rightPaw.impact = Math.max(0, rightPaw.impact - dt * 7.5);
     rightPaw.x += (rightPaw.tx - rightPaw.x) * Math.min(1, dt * 28);
@@ -1552,7 +1604,9 @@ export function createPetRigEngine({ canvasEl, convertFileSrc }) {
       hasDesk: showDesk,
       showKeyBubbles,
       bubbleCount: bubbles.length,
+      bubbleLabels: bubbles.map((b) => (b.isSpace ? "Space" : b.label)),
       mouseBadgeCount: mouseBadges.length,
+      mouseBadgeLabels: mouseBadges.map((b) => b.label),
       petEnergy,
       lastTapAt,
       leftPawActive: leftPaw.active,
