@@ -1005,7 +1005,7 @@ pub async fn install_skin_from_url(
 
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(45))
-        .user_agent("Capsule-Reminder/1.1.1")
+        .user_agent("Capsule-Reminder/1.1.2")
         .build()
         .map_err(|e| format!("初始化网络客户端失败: {e}"))?;
 

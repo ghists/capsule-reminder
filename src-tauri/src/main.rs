@@ -27,7 +27,7 @@ use crate::config::{resolve_app_data_dir, Config};
 use crate::models::SkinPayload;
 use crate::storage::{JsonTaskStore, TaskRepository};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 use tauri::menu::{CheckMenuItemBuilder, MenuBuilder, MenuItemBuilder, SubmenuBuilder};
@@ -40,6 +40,12 @@ use tauri_plugin_autostart::ManagerExt as AutostartManagerExt;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
 pub const MAIN_TRAY_ID: &str = "main-tray";
+
+/// WebView2 极致低内存启动参数（参考 KuroCat 优化实践；必须与 tauri.conf.json 中 additionalBrowserArgs 逐字节一致，否则第 2 个窗口会触发 HRESULT 0x8007139F）
+#[cfg(any(windows, test))]
+pub const WEBVIEW_BROWSER_ARGS: &str = "--autoplay-policy=no-user-gesture-required --disable-background-networking --disable-sync --disable-extensions --disable-gpu-shader-disk-cache --disable-component-update --disable-default-apps --disable-domain-reliability --disable-speech-api --disable-print-preview --no-pings --renderer-process-limit=1 --num-raster-threads=1 --disk-cache-size=1048576 --disable-features=Translate,BackForwardCache,MediaRouter,OptimizationHints,SpareRendererForSitePerProcess,SpellCheck,AutofillServerCommunication,AudioServiceOutOfProcess,GlobalMediaControls,HardwareMediaKeyHandling,MediaSessionService,PictureInPicture,LiveCaption,HeavyAdIntervention,InterestFeedContentSuggestions,OptimizationTargetPrediction --js-flags=\"--max-old-space-size=48 --optimize-for-size\"";
+
+const PET_MENU_IDLE_DESTROY_SECS: u64 = 15;
 
 /// 应用全局共享状态
 pub struct AppState {
@@ -68,8 +74,14 @@ pub struct AppState {
     pub scheduler_wake: Arc<tokio::sync::Notify>,
     /// 全局热键注册警告/降级提示（为空表示用户指定热键已正常激活）
     pub hotkey_warning: Arc<RwLock<Option<String>>>,
-    /// 右键快捷浮窗最近一次打开或交互的时间戳（用于失焦自动收起时的 280ms 防误关闭宽限）
+    /// 右键快捷浮窗最近一次打开或交互的时间戳（用于失焦自动收起时的防误关闭宽限）
     pub pet_menu_opened_at: Arc<Mutex<std::time::Instant>>,
+    /// 右键快捷浮窗当前是否可见
+    pub pet_menu_visible: Arc<AtomicBool>,
+    /// 右键快捷浮窗关闭代次计数器（隐藏 15 秒未再打开时自动销毁释放 WebView2 渲染资源）
+    pub pet_menu_close_gen: Arc<AtomicU64>,
+    /// 右键快捷浮窗当前是否正在拖拽标题栏（拖拽期间禁止失焦自动隐藏）
+    pub pet_menu_dragging: Arc<AtomicBool>,
 }
 
 /// 解析当前生效的缓存与历史存储根目录
@@ -968,7 +980,7 @@ pub fn open_settings_window_tab(app: &AppHandle, tab: Option<String>) -> Result<
         "settings.html".to_string()
     };
 
-    let win = tauri::WebviewWindowBuilder::new(
+    let mut builder = tauri::WebviewWindowBuilder::new(
         app,
         "settings",
         tauri::WebviewUrl::App(url.into()),
@@ -981,10 +993,17 @@ pub fn open_settings_window_tab(app: &AppHandle, tab: Option<String>) -> Result<
     .transparent(false)
     .always_on_top(false)
     .skip_taskbar(false)
-    .center()
-    .build()
-    .map_err(|e| format!("打开设置窗口失败: {e}"))?;
+    .center();
+    #[cfg(windows)]
+    {
+        builder = builder.additional_browser_args(WEBVIEW_BROWSER_ARGS);
+    }
+    let win = builder
+        .build()
+        .map_err(|e| format!("打开设置窗口失败: {e}"))?;
 
+    #[cfg(windows)]
+    win_apply_webview_low_memory(&win);
     let _ = win.set_focus();
     Ok(())
 }
@@ -1388,12 +1407,17 @@ pub struct PetMenuState {
     pub version: String,
     pub config: Config,
     pub skins: Vec<models::SkinSummary>,
+    pub active_skin_id: String,
     pub active_skin_name: String,
     pub active_skin_is_rig: bool,
+    pub theme_css: String,
     pub active_tasks_count: usize,
     pub pending_suggestions_count: usize,
     pub missed_digest_count: usize,
     pub countdown_running: bool,
+    pub countdown: models::CountdownState,
+    pub upcoming_tasks: Vec<models::Task>,
+    pub pending_suggestions: Vec<models::Task>,
 }
 
 pub fn build_pet_menu_state(app: &AppHandle) -> PetMenuState {
@@ -1412,39 +1436,103 @@ pub fn build_pet_menu_state(app: &AppHandle) -> PetMenuState {
             active_skin_is_rig = s.has_rig;
         }
     }
+    let skin_payload = skin::load_skin(&state.data_dir, &cfg.ui.active_skin);
+    let theme_css = skin_payload.theme_css;
 
     let tasks = state.store.list_tasks().unwrap_or_default();
-    let active_tasks_count = tasks
+    let mut upcoming_tasks: Vec<models::Task> = tasks
         .iter()
         .filter(|t| t.status == models::TaskStatus::Active)
-        .count();
-    let pending_suggestions_count = tasks
+        .cloned()
+        .collect();
+    let active_tasks_count = upcoming_tasks.len();
+    upcoming_tasks.sort_by(|a, b| {
+        match (&a.state.next_run_at, &b.state.next_run_at) {
+            (Some(ta), Some(tb)) => ta.cmp(tb),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => a.title.cmp(&b.title),
+        }
+    });
+    upcoming_tasks.truncate(6);
+
+    let mut pending_suggestions: Vec<models::Task> = tasks
         .iter()
         .filter(|t| t.status == models::TaskStatus::PendingConfirm)
-        .count();
+        .cloned()
+        .collect();
+    let pending_suggestions_count = pending_suggestions.len();
+    pending_suggestions.truncate(3);
+
     let missed_digest_count = state.missed_digest.list().len();
-    let countdown_running = state
+    let countdown = state
         .countdown
         .snapshot(chrono::Local::now().fixed_offset())
-        .map(|s| s.status == models::CountdownStatus::Running)
-        .unwrap_or(false);
+        .unwrap_or_default();
+    let countdown_running = countdown.status == models::CountdownStatus::Running;
 
     PetMenuState {
         version: env!("CARGO_PKG_VERSION").to_string(),
+        active_skin_id: cfg.ui.active_skin.clone(),
         config: cfg,
         skins,
         active_skin_name,
         active_skin_is_rig,
+        theme_css,
         active_tasks_count,
         pending_suggestions_count,
         missed_digest_count,
         countdown_running,
+        countdown,
+        upcoming_tasks,
+        pending_suggestions,
     }
 }
 
+fn schedule_pet_menu_idle_destroy(app: AppHandle) {
+    let gen = app
+        .state::<AppState>()
+        .pet_menu_close_gen
+        .fetch_add(1, Ordering::AcqRel)
+        + 1;
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(320)).await;
+        #[cfg(windows)]
+        trim_process_tree_working_set(false);
+
+        tokio::time::sleep(Duration::from_secs(PET_MENU_IDLE_DESTROY_SECS)).await;
+        let state = app.state::<AppState>();
+        if state.pet_menu_visible.load(Ordering::Acquire)
+            || state.pet_menu_close_gen.load(Ordering::Acquire) != gen
+        {
+            return;
+        }
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            let st = handle.state::<AppState>();
+            if !st.pet_menu_visible.load(Ordering::Acquire)
+                && st.pet_menu_close_gen.load(Ordering::Acquire) == gen
+            {
+                if let Some(menu_win) = handle.get_webview_window("pet-menu") {
+                    let _ = menu_win.destroy();
+                }
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        #[cfg(windows)]
+        trim_process_tree_working_set(true);
+    });
+}
+
 pub fn hide_pet_context_menu(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    state.pet_menu_dragging.store(false, Ordering::Release);
+    let was_visible = state.pet_menu_visible.swap(false, Ordering::AcqRel);
     if let Some(win) = app.get_webview_window("pet-menu") {
         let _ = win.hide();
+    }
+    if was_visible {
+        schedule_pet_menu_idle_destroy(app.clone());
     }
 }
 
@@ -1454,7 +1542,7 @@ fn touch_pet_menu_grace(app: &AppHandle) {
     }
 }
 
-/// 弹出自定义深色圆角右键浮窗（最上部为提醒胶囊快捷功能，下方为 KuroCat 风格外观/互动/系统面板）
+/// 弹出自定义深色圆角右键浮窗（顶部内嵌实时提醒胶囊，支持标题栏拖动与自动跟随皮肤主题/装饰）
 pub fn show_pet_context_menu(app: &AppHandle) -> Result<(), String> {
     let main_win = app
         .get_webview_window("main")
@@ -1497,14 +1585,14 @@ pub fn show_pet_context_menu(app: &AppHandle) -> Result<(), String> {
         })
         .unwrap_or((0, 0, 1920, 1080, 1.0));
 
-    let logical_w = 328.0_f64;
-    let max_logical_h = ((m_h as f64) / sf - 58.0).clamp(420.0, 680.0);
-    let logical_h = 668.0_f64.min(max_logical_h);
+    let logical_w = 342.0_f64;
+    let max_logical_h = ((m_h as f64) / sf - 48.0).clamp(460.0, 770.0);
+    let logical_h = 758.0_f64.min(max_logical_h);
     let phys_w = (logical_w * sf).round() as i32;
     let phys_h = (logical_h * sf).round() as i32;
 
     let margin_px = (12.0 * sf).round() as i32;
-    let taskbar_pad = (52.0 * sf).round() as i32;
+    let taskbar_pad = (50.0 * sf).round() as i32;
     let open_left = anchor_x > m_x + m_w / 2;
     let raw_x = if open_left {
         anchor_x - phys_w - margin_px
@@ -1518,12 +1606,16 @@ pub fn show_pet_context_menu(app: &AppHandle) -> Result<(), String> {
     let max_y = (m_y + m_h - phys_h - taskbar_pad).max(m_y + margin_px);
     let pos_y = raw_y.clamp(m_y + margin_px, max_y);
 
+    let state = app.state::<AppState>();
+    state.pet_menu_close_gen.fetch_add(1, Ordering::AcqRel);
+    state.pet_menu_visible.store(true, Ordering::Release);
+    state.pet_menu_dragging.store(false, Ordering::Release);
     touch_pet_menu_grace(app);
 
     let menu_win = if let Some(existing) = app.get_webview_window("pet-menu") {
         existing
     } else {
-        tauri::WebviewWindowBuilder::new(
+        let mut builder = tauri::WebviewWindowBuilder::new(
             app,
             "pet-menu",
             tauri::WebviewUrl::App("pet_menu.html".into()),
@@ -1536,9 +1628,17 @@ pub fn show_pet_context_menu(app: &AppHandle) -> Result<(), String> {
         .shadow(false)
         .always_on_top(true)
         .skip_taskbar(true)
-        .visible(false)
-        .build()
-        .map_err(|e| format!("创建右键快捷浮窗失败: {e}"))?
+        .visible(false);
+        #[cfg(windows)]
+        {
+            builder = builder.additional_browser_args(WEBVIEW_BROWSER_ARGS);
+        }
+        let created = builder
+            .build()
+            .map_err(|e| format!("创建右键快捷浮窗失败: {e}"))?;
+        #[cfg(windows)]
+        win_apply_webview_low_memory(&created);
+        created
     };
 
     let _ = menu_win.set_size(tauri::Size::Logical(tauri::LogicalSize::new(
@@ -1751,6 +1851,26 @@ pub fn handle_pet_menu_action(
             storage::save_config(&state.data_dir, &updated)?;
             let _ = rebuild_tray_menu(app);
             let _ = app.emit("capsule://config-changed", &updated);
+        }
+        "begin_drag" => {
+            touch_pet_menu_grace(app);
+            app.state::<AppState>()
+                .pet_menu_dragging
+                .store(true, Ordering::Release);
+            let app_c = app.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(1600)).await;
+                app_c
+                    .state::<AppState>()
+                    .pet_menu_dragging
+                    .store(false, Ordering::Release);
+            });
+        }
+        "end_drag" => {
+            touch_pet_menu_grace(app);
+            app.state::<AppState>()
+                .pet_menu_dragging
+                .store(false, Ordering::Release);
         }
         "quit" => {
             app.exit(0);
@@ -2009,7 +2129,15 @@ fn main() {
                 scheduler_wake,
                 hotkey_warning: Arc::new(RwLock::new(None)),
                 pet_menu_opened_at: Arc::new(Mutex::new(std::time::Instant::now())),
+                pet_menu_visible: Arc::new(AtomicBool::new(false)),
+                pet_menu_close_gen: Arc::new(AtomicU64::new(0)),
+                pet_menu_dragging: Arc::new(AtomicBool::new(false)),
             });
+
+            #[cfg(windows)]
+            if let Some(main_win) = handle.get_webview_window("main") {
+                win_apply_webview_low_memory(&main_win);
+            }
 
             let init_height = if first_run { Some(500.0) } else { None };
             let init_focus = Some(first_run);
@@ -2035,33 +2163,71 @@ fn main() {
             pet_input::spawn_pet_input_monitor(handle.clone());
 
             #[cfg(windows)]
-            tauri::async_runtime::spawn(async {
-                tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
-                trim_idle_working_set();
-                tokio::time::sleep(std::time::Duration::from_millis(3300)).await;
-                trim_idle_working_set();
-            });
+            {
+                let trim_handle = handle.clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+                    trim_process_tree_working_set(true);
+                    tokio::time::sleep(std::time::Duration::from_millis(3800)).await;
+                    trim_process_tree_working_set(true);
+                    tokio::time::sleep(std::time::Duration::from_secs(7)).await;
+                    trim_process_tree_working_set(false);
+                    // 后台定期空闲裁剪整棵进程树（含 WebView2 渲染/GPU/浏览器子进程与 OCR 瞬时缓冲）
+                    loop {
+                        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                        let st = trim_handle.state::<AppState>();
+                        let is_idle = st
+                            .window_mode
+                            .read()
+                            .map(|m| m.as_str() == "idle")
+                            .unwrap_or(false);
+                        let menu_open = st.pet_menu_visible.load(Ordering::Acquire);
+                        let settings_open = trim_handle.get_webview_window("settings").is_some();
+                        if is_idle && !menu_open && !settings_open {
+                            trim_process_tree_working_set(false);
+                        }
+                    }
+                });
+            }
 
             Ok(())
         })
         .on_window_event(|window, event| match event {
             WindowEvent::CloseRequested { api, .. } => {
-                if window.label() == "main" || window.label() == "pet-menu" {
+                if window.label() == "main" {
                     api.prevent_close();
                     let _ = window.hide();
+                } else if window.label() == "pet-menu" {
+                    api.prevent_close();
+                    hide_pet_context_menu(window.app_handle());
+                }
+            }
+            WindowEvent::Destroyed => {
+                if window.label() == "settings" {
+                    #[cfg(windows)]
+                    tauri::async_runtime::spawn(async {
+                        tokio::time::sleep(Duration::from_millis(320)).await;
+                        trim_process_tree_working_set(true);
+                    });
+                }
+            }
+            WindowEvent::Moved(_) => {
+                if window.label() == "pet-menu" {
+                    touch_pet_menu_grace(window.app_handle());
                 }
             }
             WindowEvent::Focused(false) => {
                 if window.label() == "pet-menu" {
-                    let should_hide = window
-                        .app_handle()
-                        .state::<AppState>()
-                        .pet_menu_opened_at
-                        .lock()
-                        .map(|t| t.elapsed() >= Duration::from_millis(280))
-                        .unwrap_or(true);
+                    let st = window.app_handle().state::<AppState>();
+                    let is_dragging = st.pet_menu_dragging.load(Ordering::Acquire);
+                    let should_hide = !is_dragging
+                        && st
+                            .pet_menu_opened_at
+                            .lock()
+                            .map(|t| t.elapsed() >= Duration::from_millis(280))
+                            .unwrap_or(true);
                     if should_hide {
-                        let _ = window.hide();
+                        hide_pet_context_menu(window.app_handle());
                     }
                 }
             }
@@ -2165,11 +2331,91 @@ fn main() {
         .expect("启动 Capsule Reminder 失败");
 }
 
+/// 启用 Microsoft WebView2 官方低内存目标级别（ICoreWebView2_19::SetMemoryUsageTargetLevel(LOW)）
+/// 让 Chromium/Blink/V8/Skia 在空闲期主动释放冷缓存；旧版 Runtime 下自动静默忽略。
 #[cfg(windows)]
-fn trim_idle_working_set() {
-    use windows_sys::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
+fn win_apply_webview_low_memory(win: &tauri::WebviewWindow) {
+    let _ = win.with_webview(|wv| {
+        use webview2_com::Microsoft::Web::WebView2::Win32::{
+            ICoreWebView2_19, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
+        };
+        use windows_core::Interface;
+        unsafe {
+            if let Ok(core) = wv.controller().CoreWebView2() {
+                if let Ok(wv19) = core.cast::<ICoreWebView2_19>() {
+                    let _ =
+                        wv19.SetMemoryUsageTargetLevel(COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW);
+                }
+            }
+        }
+    });
+}
+
+/// 裁剪本程序及全部后代子进程（含全部 msedgewebview2.exe 浏览器/渲染/GPU/工具进程）的空闲工作集
+#[cfg(windows)]
+fn trim_process_tree_working_set(force: bool) {
+    static LAST_TRIM_MS: AtomicU64 = AtomicU64::new(0);
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let prev = LAST_TRIM_MS.load(Ordering::Relaxed);
+    if !force && now_ms.saturating_sub(prev) < 6_000 {
+        return;
+    }
+    LAST_TRIM_MS.store(now_ms, Ordering::Relaxed);
+
+    use std::collections::HashSet;
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+    use windows_sys::Win32::System::Threading::{
+        GetCurrentProcess, OpenProcess, SetProcessWorkingSetSize, PROCESS_SET_QUOTA,
+    };
+
     unsafe {
         let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap == INVALID_HANDLE_VALUE || snap.is_null() {
+            return;
+        }
+        let mut pairs: Vec<(u32, u32)> = Vec::with_capacity(128);
+        let mut pe: PROCESSENTRY32W = std::mem::zeroed();
+        pe.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        if Process32FirstW(snap, &mut pe) != 0 {
+            loop {
+                pairs.push((pe.th32ProcessID, pe.th32ParentProcessID));
+                if Process32NextW(snap, &mut pe) == 0 {
+                    break;
+                }
+            }
+        }
+        let _ = CloseHandle(snap);
+
+        let self_pid = std::process::id();
+        let mut tree: HashSet<u32> = HashSet::new();
+        tree.insert(self_pid);
+        let mut grew = true;
+        while grew {
+            grew = false;
+            for &(pid, ppid) in &pairs {
+                if tree.contains(&ppid) && tree.insert(pid) {
+                    grew = true;
+                }
+            }
+        }
+        tree.remove(&self_pid);
+
+        for pid in tree {
+            let h = OpenProcess(PROCESS_SET_QUOTA, 0, pid);
+            if !h.is_null() {
+                let _ = SetProcessWorkingSetSize(h, usize::MAX, usize::MAX);
+                let _ = CloseHandle(h);
+            }
+        }
     }
 }
 
@@ -2247,5 +2493,18 @@ mod tests {
             compute_instance_mutex_name(&c)
         );
         assert!(compute_instance_mutex_name(&a).starts_with("Local\\CapsuleReminder_"));
+    }
+
+    #[test]
+    fn webview_browser_args_matches_tauri_conf_byte_for_byte() {
+        let conf_raw = include_str!("../tauri.conf.json");
+        let conf: serde_json::Value = serde_json::from_str(conf_raw).expect("解析 tauri.conf.json 失败");
+        let main_args = conf["app"]["windows"][0]["additionalBrowserArgs"]
+            .as_str()
+            .expect("tauri.conf.json 主窗口缺少 additionalBrowserArgs");
+        assert_eq!(
+            main_args, WEBVIEW_BROWSER_ARGS,
+            "WEBVIEW_BROWSER_ARGS 必须与 tauri.conf.json 逐字节一致，否则第 2 个窗口会触发 0x8007139F"
+        );
     }
 }

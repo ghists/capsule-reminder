@@ -2777,7 +2777,7 @@ async function refreshAboutDiagnostics() {
       : "未检测到中文 OCR 语言包";
     const extVer = diag?.companion_extension?.version || "0.2.4";
     sumEl.innerHTML = [
-      `<div><b>版本与系统：</b>v${escapeHtml(diag?.version || "1.1.1")} · ${escapeHtml(diag?.os || "windows")} (${escapeHtml(diag?.arch || "x64")})</div>`,
+      `<div><b>版本与系统：</b>v${escapeHtml(diag?.version || "1.1.2")} · ${escapeHtml(diag?.os || "windows")} (${escapeHtml(diag?.arch || "x64")})</div>`,
       `<div><b>全局热键：</b>${escapeHtml(hkText)}</div>`,
       `<div><b>离线 OCR：</b>${escapeHtml(ocrText)}</div>`,
       `<div><b>任务概况：</b>总计 ${diag?.task_total ?? 0} 条（启用 ${diag?.task_active ?? 0} / 待确认 ${diag?.task_pending ?? 0}）</div>`,

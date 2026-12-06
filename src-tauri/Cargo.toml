@@ -1,6 +1,6 @@
 [package]
 name = "capsule-reminder"
-version = "1.1.1"
+version = "1.1.2"
 description = "极轻量纯本地贴边智能提醒与无感条件预警胶囊"
 authors = ["Capsule Reminder"]
 edition = "2021"
@@ -32,12 +32,15 @@ sha2 = "0.10"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [target.'cfg(windows)'.dependencies]
+webview2-com = "0.39"
+windows-core = "0.62"
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_Security",
     "Win32_Storage_Xps",
     "Win32_System_DataExchange",
+    "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_Memory",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",

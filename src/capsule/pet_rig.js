@@ -147,7 +147,9 @@ export function createPetRigEngine({ canvasEl, convertFileSrc }) {
   let visible = false;
   let rafId = null;
   let lastFrameMs = 0;
+  let lastDrawMs = 0;
   let elapsed = 0;
+  const MAX_RIG_TEX_DIM = 512;
 
   // 静态键盘离屏缓存（单次烘焙机壳与 66 枚未按压键帽，运行时 0 额外 CPU 开销）
   let kbCacheCanvas = null;
@@ -318,10 +320,7 @@ export function createPetRigEngine({ canvasEl, convertFileSrc }) {
     const sorted = [...rigData.layers].sort((a, b) => (a.z ?? 0) - (b.z ?? 0));
     for (const l of sorted) {
       if (!l.resolved_path) continue;
-      const img = new Image();
-      img.decoding = "async";
-      img.src = convertFileSrc(l.resolved_path);
-      layers.push({
+      const layerObj = {
         name: l.name || "",
         x: Number(l.x) || 0,
         y: Number(l.y) || 0,
@@ -332,8 +331,40 @@ export function createPetRigEngine({ canvasEl, convertFileSrc }) {
         headGroup: Boolean(l.headGroup),
         pivotX: Number.isFinite(l.pivotX) ? l.pivotX : (Number(l.x) || 0) + (Number(l.w) || 0) * 0.5,
         pivotY: Number.isFinite(l.pivotY) ? l.pivotY : (Number(l.y) || 0) + (Number(l.h) || 0) * 0.5,
-        img,
-      });
+        img: null,
+        ready: false,
+      };
+      const img = new Image();
+      img.decoding = "async";
+      img.onload = () => {
+        const nw = img.naturalWidth || 0;
+        const nh = img.naturalHeight || 0;
+        if (nw <= 0 || nh <= 0) return;
+        // 超过 512px 的高分原图一次性缩放到适配显存尺寸，节省约 75% 解码位图与 GPU 纹理内存
+        if (nw > MAX_RIG_TEX_DIM || nh > MAX_RIG_TEX_DIM) {
+          const ratio = Math.min(MAX_RIG_TEX_DIM / nw, MAX_RIG_TEX_DIM / nh);
+          const tw = Math.max(1, Math.round(nw * ratio));
+          const th = Math.max(1, Math.round(nh * ratio));
+          const off = document.createElement("canvas");
+          off.width = tw;
+          off.height = th;
+          const octx = off.getContext("2d");
+          if (octx) {
+            octx.imageSmoothingEnabled = true;
+            octx.imageSmoothingQuality = "high";
+            octx.drawImage(img, 0, 0, tw, th);
+            layerObj.img = off;
+            layerObj.ready = true;
+            img.onload = null;
+            img.src = "";
+            return;
+          }
+        }
+        layerObj.img = img;
+        layerObj.ready = true;
+      };
+      img.src = convertFileSrc(l.resolved_path);
+      layers.push(layerObj);
       minX = Math.min(minX, l.x);
       minY = Math.min(minY, l.y);
       maxX = Math.max(maxX, l.x + l.w);
@@ -826,7 +857,7 @@ export function createPetRigEngine({ canvasEl, convertFileSrc }) {
     const rect = canvasEl.getBoundingClientRect();
     const cssW = Math.max(1, Math.round(rect.width));
     const cssH = Math.max(1, Math.round(rect.height));
-    const dpr = Math.min(2.5, Math.max(1, window.devicePixelRatio || 1));
+    const dpr = Math.min(2.0, Math.max(1, window.devicePixelRatio || 1));
     const physW = Math.round(cssW * dpr);
     const physH = Math.round(cssH * dpr);
     if (canvasEl.width !== physW || canvasEl.height !== physH) {
@@ -1158,8 +1189,12 @@ export function createPetRigEngine({ canvasEl, convertFileSrc }) {
     ctx.restore();
   }
 
+  function texReady(src) {
+    return Boolean(src && ((src.naturalWidth > 0) || (src.width > 0 && src.height > 0)));
+  }
+
   function drawRotated(img, x, y, w, h, px, py, angle, sx = 1, sy = 1, ox = 0, oy = 0) {
-    if (!img.naturalWidth) return;
+    if (!texReady(img)) return;
     ctx.save();
     ctx.translate(px + ox, py + oy);
     if (angle !== 0) ctx.rotate(angle);
@@ -1172,7 +1207,29 @@ export function createPetRigEngine({ canvasEl, convertFileSrc }) {
     rafId = null;
     if (!visible || !layers.length || !ctx || !canvasEl) return;
 
-    const dt = Math.min(0.05, Math.max(0.001, (now - lastFrameMs) / 1000));
+    // 自适应帧率节流：活跃互动满 60 FPS，静置呼吸降为 24 FPS，打盹态降为 12 FPS，显著降低 GPU/渲染进程内存与功耗
+    const isInteractive =
+      isHovering ||
+      isDragging ||
+      now - lastActivityAt < 2400 ||
+      bubbles.length > 0 ||
+      mouseBadges.length > 0 ||
+      hearts.length > 0 ||
+      leftPaw.active > 0.03 ||
+      rightPaw.active > 0.03 ||
+      petEnergy > 0.05 ||
+      kbBounce > 0.02 ||
+      isBlinking;
+    if (!isInteractive) {
+      const minIntervalMs = sleepAmount > 0.85 ? 83 : 42;
+      if (now - lastDrawMs < minIntervalMs) {
+        rafId = requestAnimationFrame(tick);
+        return;
+      }
+    }
+    lastDrawMs = now;
+
+    const dt = Math.min(0.08, Math.max(0.001, (now - lastFrameMs) / 1000));
     lastFrameMs = now;
     elapsed += dt;
 
@@ -1452,7 +1509,7 @@ export function createPetRigEngine({ canvasEl, convertFileSrc }) {
         drawRotated(L.img, L.x, L.y, L.w, L.h, L.pivotX, L.pivotY, earwearAngle);
       } else if (role === "arm_l") {
         const idleAlpha = 1 - leftPaw.active;
-        if (idleAlpha > 0.02 && L.img.naturalWidth) {
+        if (idleAlpha > 0.02 && texReady(L.img)) {
           ctx.save();
           ctx.globalAlpha *= idleAlpha;
           ctx.drawImage(L.img, L.x, L.y - breath * 1.1, L.w, L.h);
@@ -1460,7 +1517,7 @@ export function createPetRigEngine({ canvasEl, convertFileSrc }) {
         }
       } else if (role === "arm_r") {
         const idleAlpha = 1 - rightPaw.active;
-        if (idleAlpha > 0.02 && L.img.naturalWidth) {
+        if (idleAlpha > 0.02 && texReady(L.img)) {
           ctx.save();
           ctx.globalAlpha *= idleAlpha;
           ctx.drawImage(L.img, L.x, L.y - breath * 1.1, L.w, L.h);
@@ -1476,7 +1533,7 @@ export function createPetRigEngine({ canvasEl, convertFileSrc }) {
         const bowY = -breath * 2.0 + hit * 3.0;
         drawRotated(L.img, L.x, L.y, L.w, L.h, L.pivotX, L.pivotY, typingTilt * 0.6, bowPop, bowPop, 0, bowY);
       } else if (role === "body") {
-        if (L.img.naturalWidth) {
+        if (texReady(L.img)) {
           ctx.drawImage(L.img, L.x, L.y - breath * 1.1, L.w, L.h);
         }
       } else if (role === "pupil_l" || role === "pupil_r") {
@@ -1488,7 +1545,7 @@ export function createPetRigEngine({ canvasEl, convertFileSrc }) {
         const gy = lookY * 1.5;
         drawRotated(L.img, L.x, L.y, L.w, L.h, L.pivotX, L.pivotY, 0, 1, Math.max(0.2, eyeOpenScale), gx, gy);
       } else if (role === "head") {
-        if (L.img.naturalWidth) {
+        if (texReady(L.img)) {
           ctx.drawImage(L.img, L.x, L.y, L.w, L.h);
         }
         if (squint > 0.14) {
@@ -1500,7 +1557,7 @@ export function createPetRigEngine({ canvasEl, convertFileSrc }) {
           ctx.fill();
           ctx.restore();
         }
-      } else if (L.img.naturalWidth) {
+      } else if (texReady(L.img)) {
         const p = L.parallax;
         const dx = faceTurnX * p * 18;
         const dy = -breath * (L.headGroup ? 1.0 : 0.4) - hit * 2.6 * p;
@@ -1599,7 +1656,7 @@ export function createPetRigEngine({ canvasEl, convertFileSrc }) {
     triggerHappyBurst,
     getStats: () => ({
       totalLayers: layers.length,
-      loadedLayers: layers.filter((l) => l.img.complete && l.img.naturalWidth > 0).length,
+      loadedLayers: layers.filter((l) => l.ready && texReady(l.img)).length,
       isRunning: rafId !== null,
       hasDesk: showDesk,
       showKeyBubbles,
