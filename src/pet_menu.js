@@ -418,7 +418,7 @@ function renderMenuState(state) {
   brandIconEl.textContent = state.active_skin_is_rig ? "🎀" : ui.active_skin === "default" ? "💊" : "🐾";
   brandTitleEl.textContent = `提醒胶囊 · ${skinName}`;
   brandTitleEl.title = state.active_skin_name || skinName;
-  btnFootAboutEl.textContent = `版本 v${state.version || "1.1.4"}`;
+  btnFootAboutEl.textContent = `版本 v${state.version || "1.1.5"}`;
 
   const dnd = Boolean(fatigue.dnd_mode);
   const floating = Boolean(ui.floating_mode);

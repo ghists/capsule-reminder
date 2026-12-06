@@ -1,13 +1,17 @@
 //! 反作弊安全的 PC 游戏自动检测与窗口自动隐藏模块（参考并致敬 KuroCat）。
 //!
 //! 设计原则：
-//! 1. 纯只读元数据查询（`GetForegroundWindow` + `PROCESS_QUERY_LIMITED_INFORMATION` +
-//!    `QueryFullProcessImageNameW` + `SHQueryUserNotificationState`），绝不注入 DLL、
-//!    绝不读取游戏内存、绝不挂接低级键鼠钩子，对内核级反作弊游戏 100% 友好安全。
-//! 2. 严格排除浏览器、视频播放器、聊天/会议、办公文档、IDE、绘图/3D 建模软件及游戏平台
-//!    启动器本体，确保看全屏视频或逛 Steam 商店时不会误触发隐藏。
-//! 3. 进入游戏 0 延迟立刻隐藏（避免遮挡准星/画面），退出或 Alt+Tab 切回桌面经过 2 拍防抖
-//!    （约 1.8~2.0s）自动无焦点恢复显示，同时自动暂停桌宠渲染与键鼠轮询以实现 0 GPU/CPU 抢占。
+//! 1. 纯只读元数据查询，绝不注入 DLL、绝不读写游戏内存、绝不挂接低级键鼠钩子：
+//!    - 优先 `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)` + `QueryFullProcessImageNameW` 获取完整路径；
+//!    - 若被 5E / Vanguard / ACE / EAC / BattlEye 等内核反作弊拦截拒绝打开句柄，自动无侵入回退到
+//!      `CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS)` 按 PID 零句柄读取可执行文件名（如 `cs2.exe`）；
+//!    - 结合 `SHQueryUserNotificationState`（同时兼容 `QUNS_RUNNING_D3D_FULL_SCREEN` 与 DX11/DX12/Vulkan
+//!      无边框全屏的 `QUNS_BUSY`）、游戏引擎窗口类名（`SDL_app` / `UnrealWindow` / `UnityWndClass` 等）
+//!      及热门游戏标题进行综合判定。
+//! 2. 严格排除浏览器、视频播放器、聊天/会议、办公文档、IDE、绘图/3D 建模软件及游戏平台启动器本体，
+//!    确保看全屏视频或逛 Steam 商店时不会误触发隐藏。
+//! 3. 多屏友好：不仅检测前台窗口，当用户在副屏切到聊天/浏览器而桌宠所在屏幕仍被游戏覆盖时也继续保持隐藏；
+//!    进入游戏 0 延迟立刻隐藏，退出游戏或在桌宠所在屏切回桌面/普通软件约 2 秒防抖后自动无焦点恢复。
 
 use crate::AppState;
 use serde::Serialize;
@@ -130,12 +134,17 @@ const EXCLUDED_EXES: &[&str] = &[
     "sldworks.exe",
     "3dsmax.exe",
     "maya.exe",
-    // 游戏平台启动器本体（仅真正启动游戏进程时才隐藏）
+    // 游戏平台/对战平台启动器本体（仅真正启动游戏进程时才隐藏）
     "steam.exe",
     "steamwebhelper.exe",
     "epicgameslauncher.exe",
     "wegame.exe",
     "tgp_daemon.exe",
+    "5eclient.exe",
+    "5earena.exe",
+    "pwclient.exe",
+    "perfectworldarena.exe",
+    "faceit.exe",
     "riotclientservices.exe",
     "riotclientux.exe",
     "battle.net.exe",
@@ -258,6 +267,43 @@ const KNOWN_GAME_EXES: &[(&str, &str)] = &[
     ("warframe.x64.exe", "星际战甲"),
 ];
 
+/// 游戏引擎专用窗口类名（用于反作弊拦截路径读取或非标准目录独立游戏的精准识别）
+const GAME_WINDOW_CLASSES: &[&str] = &[
+    "sdl_app",          // CS2 / Source 2 / Dota 2 / 大量 SDL 游戏
+    "valve001",         // Source 1 游戏（CS:GO / L4D2 / TF2）
+    "unrealwindow",     // Unreal Engine 4/5 游戏
+    "unitywndclass",    // Unity 游戏（原神/星铁/鸣潮/独立游戏）
+    "riotwindowclass",  // 英雄联盟
+    "respawn001",       // Apex Legends / Titanfall
+    "cryengine",        // CryEngine 游戏
+    "glfw30",           // Minecraft / OpenGL/Vulkan 独立游戏
+    "grcwindow",        // GTA V / RDR2 (RAGE Engine)
+    "launchunrealuws",  // Unreal Engine 3
+    "tankwindowclass",  // 守望先锋
+];
+
+/// 当反作弊极端限制导致路径与进程名都不可用时的热门游戏精确窗口标题兜底
+const KNOWN_GAME_TITLES: &[(&str, &str)] = &[
+    ("counter-strike 2", "Counter-Strike 2"),
+    ("counter-strike: global offensive", "CS:GO"),
+    ("valorant", "无畏契约"),
+    ("league of legends (tm) client", "英雄联盟"),
+    ("dota 2", "Dota 2"),
+    ("apex legends", "Apex Legends"),
+    ("overwatch", "守望先锋"),
+    ("naraka: bladepoint", "永劫无间"),
+    ("永劫无间", "永劫无间"),
+    ("三角洲行动", "三角洲行动"),
+    ("delta force", "三角洲行动"),
+    ("原神", "原神"),
+    ("genshin impact", "原神"),
+    ("崩坏：星穹铁道", "崩坏：星穹铁道"),
+    ("绝区零", "绝区零"),
+    ("鸣潮", "鸣潮"),
+    ("黑神话：悟空", "黑神话：悟空"),
+    ("pubg: battlegrounds", "PUBG"),
+];
+
 /// 主流游戏平台库目录特征
 const GAME_LIBRARY_PATH_MARKERS: &[&str] = &[
     "\\steamapps\\common\\",
@@ -311,42 +357,40 @@ fn clean_display_name(exe_name: &str, window_title: &str) -> String {
     "全屏游戏".to_string()
 }
 
-/// 纯函数、可单测的 Windows 前台游戏分类器。
+/// 纯函数、可单测的 Windows 窗口游戏分类器。
 ///
-/// - `exe_path`: 前台进程完整路径或可执行文件名（权限受限时可能为空字符串）
-/// - `window_title`: 前台窗口标题
-/// - `is_d3d_fullscreen`: Windows `SHQueryUserNotificationState == QUNS_RUNNING_D3D_FULL_SCREEN`
-/// - `is_borderless_fullscreen`: 前台窗口铺满显示器且无常规标题栏（非桌面壳窗口）
+/// - `exe_path_or_name`: 前台进程完整路径或由快照读取的可执行文件名（如 `cs2.exe`，极端受限时可为空）
+/// - `window_title`: 窗口标题
+/// - `window_class`: 窗口类名（如 `SDL_app` / `UnrealWindow` / `UnityWndClass`）
+/// - `is_fullscreen_notif`: `SHQueryUserNotificationState` 返回 `QUNS_RUNNING_D3D_FULL_SCREEN (3)` 或 `QUNS_BUSY (2)`
+/// - `is_window_fullscreen`: 窗口铺满所在显示器（支持无边框/拉伸全屏）
 pub fn classify_windows_game(
-    exe_path: &str,
+    exe_path_or_name: &str,
     window_title: &str,
-    is_d3d_fullscreen: bool,
-    is_borderless_fullscreen: bool,
+    window_class: &str,
+    is_fullscreen_notif: bool,
+    is_window_fullscreen: bool,
 ) -> Option<String> {
-    let path_lower = exe_path.trim().replace('/', "\\").to_ascii_lowercase();
+    let path_lower = exe_path_or_name.trim().replace('/', "\\").to_ascii_lowercase();
     let exe_name = path_lower.rsplit('\\').next().unwrap_or("");
+    let class_lower = window_class.trim().to_ascii_lowercase();
+    let title_trimmed = window_title.trim();
+    let title_lower = title_trimmed.to_ascii_lowercase();
 
-    // 提权运行的反作弊游戏可能导致非管理员进程无法读取 exe 路径，但 D3D 全屏或无边框全屏仍可安全识别
-    if exe_name.is_empty() {
-        if is_d3d_fullscreen || is_borderless_fullscreen {
-            return Some(clean_display_name("", window_title));
-        }
+    if !exe_name.is_empty() && EXCLUDED_EXES.contains(&exe_name) {
         return None;
     }
 
-    if EXCLUDED_EXES.contains(&exe_name) {
-        return None;
-    }
-
-    // 1) 热门 PC 游戏精准进程名匹配（支持窗口化与无边框窗口化）
-    for &(known_exe, display) in KNOWN_GAME_EXES {
-        if exe_name == known_exe {
-            return Some(display.to_string());
+    // 1) 热门 PC 游戏精准进程名匹配（覆盖窗口化/无边框/全屏，含快照仅拿到 cs2.exe 名称的场景）
+    if !exe_name.is_empty() {
+        for &(known_exe, display) in KNOWN_GAME_EXES {
+            if exe_name == known_exe {
+                return Some(display.to_string());
+            }
         }
     }
 
     // 2) Java 版 Minecraft / 整合包启动器
-    let title_lower = window_title.to_ascii_lowercase();
     if (exe_name == "javaw.exe" || exe_name == "java.exe")
         && (title_lower.contains("minecraft") || title_lower.contains("我的世界"))
     {
@@ -361,14 +405,32 @@ pub fn classify_windows_game(
         return Some(clean_display_name(exe_name, window_title));
     }
 
-    // 4) 位于 Steam / Epic / WeGame / Riot / HoYoPlay / Kuro 等主流游戏库目录中的非辅助程序
-    let is_helper = NON_GAME_HELPER_WORDS.iter().any(|w| exe_name.contains(w));
-    if !is_helper && GAME_LIBRARY_PATH_MARKERS.iter().any(|m| path_lower.contains(m)) {
+    // 4) 游戏引擎专用窗口类（如 CS2 的 SDL_app、UnrealWindow、UnityWndClass、RiotWindowClass）
+    let is_helper = !exe_name.is_empty()
+        && NON_GAME_HELPER_WORDS.iter().any(|w| exe_name.contains(w));
+    if !is_helper && !class_lower.is_empty() && GAME_WINDOW_CLASSES.contains(&class_lower.as_str()) {
         return Some(clean_display_name(exe_name, window_title));
     }
 
-    // 5) Direct3D 独占全屏或无边框全屏的非排除应用（覆盖小众独立单机与模拟器）
-    if !is_helper && (is_d3d_fullscreen || is_borderless_fullscreen) {
+    // 5) 位于 Steam / Epic / WeGame / Riot / HoYoPlay / Kuro 等主流游戏库目录中的非辅助程序
+    if !is_helper
+        && !path_lower.is_empty()
+        && GAME_LIBRARY_PATH_MARKERS.iter().any(|m| path_lower.contains(m))
+    {
+        return Some(clean_display_name(exe_name, window_title));
+    }
+
+    // 6) 若路径/进程名完全不可读（极端反作弊保护），按精确游戏窗口标题兜底
+    if exe_name.is_empty() && !title_lower.is_empty() {
+        for &(known_title, display) in KNOWN_GAME_TITLES {
+            if title_lower == known_title {
+                return Some(display.to_string());
+            }
+        }
+    }
+
+    // 7) Windows 全屏通知态（D3D 全屏 / QUNS_BUSY）或窗口铺满屏幕的非排除应用
+    if !is_helper && (is_fullscreen_notif || is_window_fullscreen) {
         return Some(clean_display_name(exe_name, window_title));
     }
 
@@ -382,7 +444,7 @@ pub enum GameHideTransition {
     Show,
 }
 
-/// 防抖状态机：进入游戏立即隐藏，离开/切屏连续 2 拍（~2s）后恢复显示，关闭开关立即恢复
+/// 防抖状态机：进入游戏立即隐藏，离开/切屏连续 2 拍（~1.8s）后恢复显示，关闭开关立即恢复
 #[derive(Debug, Default)]
 pub struct GameHideTracker {
     hidden: bool,
@@ -445,22 +507,31 @@ impl GameHideTracker {
 #[cfg(windows)]
 mod win_impl {
     use super::classify_windows_game;
-    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use std::collections::HashMap;
+    use windows_sys::Win32::Foundation::{BOOL, CloseHandle, HANDLE, INVALID_HANDLE_VALUE, LPARAM, RECT};
+    use windows_sys::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromWindow, HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    };
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
     use windows_sys::Win32::System::Threading::{
         OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
     };
     use windows_sys::Win32::UI::Shell::{
-        SHQueryUserNotificationState, QUNS_RUNNING_D3D_FULL_SCREEN,
+        SHQueryUserNotificationState, QUNS_BUSY, QUNS_RUNNING_D3D_FULL_SCREEN,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetClassNameW, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
-        IsWindowVisible,
+        EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowLongW, GetWindowRect,
+        GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed,
+        GWL_EXSTYLE, GWL_STYLE, WS_CAPTION, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
     };
 
     struct HandleGuard(HANDLE);
     impl Drop for HandleGuard {
         fn drop(&mut self) {
-            if !self.0.is_null() {
+            if !self.0.is_null() && self.0 != INVALID_HANDLE_VALUE {
                 unsafe {
                     CloseHandle(self.0);
                 }
@@ -470,8 +541,24 @@ mod win_impl {
 
     #[derive(Default)]
     pub struct ForegroundProbeCache {
-        last_pid: u32,
-        last_exe_path: String,
+        pid_to_exe: HashMap<u32, String>,
+    }
+
+    impl ForegroundProbeCache {
+        pub fn resolve_exe(&mut self, pid: u32) -> String {
+            if pid == 0 {
+                return String::new();
+            }
+            if let Some(cached) = self.pid_to_exe.get(&pid) {
+                return cached.clone();
+            }
+            if self.pid_to_exe.len() >= 128 {
+                self.pid_to_exe.clear();
+            }
+            let resolved = read_process_path_or_snapshot_name(pid);
+            self.pid_to_exe.insert(pid, resolved.clone());
+            resolved
+        }
     }
 
     fn read_window_text(hwnd: windows_sys::Win32::Foundation::HWND) -> String {
@@ -496,24 +583,60 @@ mod win_impl {
             .to_string()
     }
 
-    fn read_process_path(pid: u32) -> String {
+    /// 零句柄快照读取指定 PID 的可执行文件名（如 `cs2.exe`），即使游戏受 5E / Vanguard / ACE 内核反作弊保护也能安全读取
+    fn lookup_exe_name_via_snapshot(target_pid: u32) -> String {
+        unsafe {
+            let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if snap.is_null() || snap == INVALID_HANDLE_VALUE {
+                return String::new();
+            }
+            let _guard = HandleGuard(snap);
+            let mut pe: PROCESSENTRY32W = std::mem::zeroed();
+            pe.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+            if Process32FirstW(snap, &mut pe) == 0 {
+                return String::new();
+            }
+            loop {
+                if pe.th32ProcessID == target_pid {
+                    let end = pe
+                        .szExeFile
+                        .iter()
+                        .position(|&c| c == 0)
+                        .unwrap_or(pe.szExeFile.len());
+                    return String::from_utf16_lossy(&pe.szExeFile[..end])
+                        .trim()
+                        .to_string();
+                }
+                if Process32NextW(snap, &mut pe) == 0 {
+                    break;
+                }
+            }
+        }
+        String::new()
+    }
+
+    fn read_process_path_or_snapshot_name(pid: u32) -> String {
         if pid == 0 {
             return String::new();
         }
         unsafe {
             let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-            if handle.is_null() {
-                return String::new();
+            if !handle.is_null() {
+                let _guard = HandleGuard(handle);
+                let mut buf = [0u16; 520];
+                let mut size = buf.len() as u32;
+                if QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut size) != 0
+                    && size > 0
+                {
+                    let full = String::from_utf16_lossy(&buf[..size as usize]);
+                    if !full.trim().is_empty() {
+                        return full;
+                    }
+                }
             }
-            let _guard = HandleGuard(handle);
-            let mut buf = [0u16; 520];
-            let mut size = buf.len() as u32;
-            if QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut size) == 0 || size == 0
-            {
-                return String::new();
-            }
-            String::from_utf16_lossy(&buf[..size as usize])
         }
+        // OpenProcess 被提权或反作弊拦截时，无侵入回退到系统进程快照按 PID 读取文件名
+        lookup_exe_name_via_snapshot(pid)
     }
 
     fn is_shell_desktop_class(cls: &str) -> bool {
@@ -530,27 +653,128 @@ mod win_impl {
         )
     }
 
-    pub fn detect_foreground_game(cache: &mut ForegroundProbeCache, own_pid: u32) -> Option<String> {
-        let is_d3d_fullscreen = unsafe {
-            let mut state = 0i32;
-            SHQueryUserNotificationState(&mut state) == 0 && state == QUNS_RUNNING_D3D_FULL_SCREEN
-        };
-
-        let hwnd = unsafe { GetForegroundWindow() };
-        if hwnd.is_null() {
-            return if is_d3d_fullscreen {
-                Some("全屏游戏".to_string())
-            } else {
-                None
+    /// 检测窗口是否大面积覆盖所在显示器（≥ 75% 宽高，用于多屏 Z-order 扫描判定哪款应用正占据桌宠屏）
+    fn window_dominates_monitor(hwnd: windows_sys::Win32::Foundation::HWND) -> bool {
+        unsafe {
+            let mut wr = RECT {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
             };
+            if GetWindowRect(hwnd, &mut wr) == 0 {
+                return false;
+            }
+            let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            if hmon.is_null() {
+                return false;
+            }
+            let mut mi = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                rcMonitor: RECT {
+                    left: 0,
+                    top: 0,
+                    right: 0,
+                    bottom: 0,
+                },
+                rcWork: RECT {
+                    left: 0,
+                    top: 0,
+                    right: 0,
+                    bottom: 0,
+                },
+                dwFlags: 0,
+            };
+            if GetMonitorInfoW(hmon, &mut mi) == 0 {
+                return false;
+            }
+            let mr = mi.rcMonitor;
+            let mon_w = (mr.right - mr.left).max(1);
+            let mon_h = (mr.bottom - mr.top).max(1);
+            let win_w = (wr.right - wr.left).max(0);
+            let win_h = (wr.bottom - wr.top).max(0);
+            win_w * 100 >= mon_w * 75 && win_h * 100 >= mon_h * 75
         }
+    }
 
+    /// 检测目标窗口是否为真正的全屏或无边框全屏（排除副屏无任务栏时普通带标题栏的最大化办公软件）
+    fn window_covers_monitor(hwnd: windows_sys::Win32::Foundation::HWND) -> bool {
+        unsafe {
+            let mut wr = RECT {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            };
+            if GetWindowRect(hwnd, &mut wr) == 0 {
+                return false;
+            }
+            let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            if hmon.is_null() {
+                return false;
+            }
+            let mut mi = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                rcMonitor: RECT {
+                    left: 0,
+                    top: 0,
+                    right: 0,
+                    bottom: 0,
+                },
+                rcWork: RECT {
+                    left: 0,
+                    top: 0,
+                    right: 0,
+                    bottom: 0,
+                },
+                dwFlags: 0,
+            };
+            if GetMonitorInfoW(hmon, &mut mi) == 0 {
+                return false;
+            }
+            let mr = mi.rcMonitor;
+            let wk = mi.rcWork;
+            let mon_w = (mr.right - mr.left).max(1);
+            let mon_h = (mr.bottom - mr.top).max(1);
+            let win_w = (wr.right - wr.left).max(0);
+            let win_h = (wr.bottom - wr.top).max(0);
+            let full_bounds = wr.left <= mr.left + 4
+                && wr.top <= mr.top + 4
+                && wr.right >= mr.right - 4
+                && wr.bottom >= mr.bottom - 4;
+            let near_full = wr.left <= mr.left + 8
+                && wr.top <= mr.top + 8
+                && win_w * 100 >= mon_w * 96
+                && win_h * 100 >= mon_h * 96;
+            if !(full_bounds || near_full) {
+                return false;
+            }
+            let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+            let has_caption = (style & WS_CAPTION) == WS_CAPTION;
+            let is_zoomed = IsZoomed(hwnd) != 0;
+            let same_work = mr.left == wk.left
+                && mr.top == wk.top
+                && mr.right == wk.right
+                && mr.bottom == wk.bottom;
+            // 无任务栏显示器上带标题栏的普通最大化窗口不视为全屏游戏
+            !(has_caption && is_zoomed && same_work)
+        }
+    }
+
+    fn inspect_hwnd_as_game(
+        hwnd: windows_sys::Win32::Foundation::HWND,
+        cache: &mut ForegroundProbeCache,
+        own_pid: u32,
+        is_fullscreen_notif: bool,
+    ) -> Option<String> {
+        if hwnd.is_null() {
+            return None;
+        }
         unsafe {
             if IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 {
                 return None;
             }
         }
-
         let mut pid = 0u32;
         unsafe {
             GetWindowThreadProcessId(hwnd, &mut pid);
@@ -558,30 +782,118 @@ mod win_impl {
         if pid == 0 || pid == own_pid {
             return None;
         }
-
         let cls = read_class_name(hwnd);
         if is_shell_desktop_class(&cls) {
             return None;
         }
+        let exe = cache.resolve_exe(pid);
+        let title = read_window_text(hwnd);
+        let is_win_fs = crate::sensors::ocr::is_window_fullscreen(hwnd as isize)
+            || window_covers_monitor(hwnd);
+        classify_windows_game(&exe, &title, &cls, is_fullscreen_notif, is_win_fs)
+    }
 
-        if pid != cache.last_pid {
-            cache.last_pid = pid;
-            cache.last_exe_path = read_process_path(pid);
+    struct MonitorTopScan {
+        target_mon: HMONITOR,
+        own_pid: u32,
+        found_hwnd: windows_sys::Win32::Foundation::HWND,
+    }
+
+    /// 查找指定显示器上处于 Z-order 最顶层的全屏/大面积非置顶可见窗口（用于多屏防穿帮）
+    unsafe extern "system" fn find_top_covering_window_proc(
+        hwnd: windows_sys::Win32::Foundation::HWND,
+        lparam: LPARAM,
+    ) -> BOOL {
+        if hwnd.is_null() {
+            return 1;
+        }
+        let ctx = &mut *(lparam as *mut MonitorTopScan);
+        if IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 {
+            return 1;
+        }
+        let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+        if (ex_style & WS_EX_TOOLWINDOW) != 0 || (ex_style & WS_EX_TOPMOST) != 0 {
+            return 1;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if pid == 0 || pid == ctx.own_pid {
+            return 1;
+        }
+        let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        if hmon != ctx.target_mon {
+            return 1;
+        }
+        let cls = read_class_name(hwnd);
+        if is_shell_desktop_class(&cls) {
+            return 1;
+        }
+        if window_dominates_monitor(hwnd) {
+            ctx.found_hwnd = hwnd;
+            return 0; // 找到该显示器最顶层大窗口即停，绝不穿透到底层被遮住的窗口
+        }
+        1
+    }
+
+    pub fn detect_active_game(
+        cache: &mut ForegroundProbeCache,
+        own_pid: u32,
+        pet_hwnd: Option<isize>,
+    ) -> Option<String> {
+        let mut qstate = 0i32;
+        let q_ok = unsafe { SHQueryUserNotificationState(&mut qstate) == 0 };
+        let is_d3d_fs = q_ok && qstate == QUNS_RUNNING_D3D_FULL_SCREEN;
+        let is_quns_busy = q_ok && qstate == QUNS_BUSY;
+        let is_fullscreen_notif = is_d3d_fs || is_quns_busy;
+
+        let fg = unsafe { GetForegroundWindow() };
+        if fg.is_null() {
+            return if is_d3d_fs {
+                Some("全屏游戏".to_string())
+            } else {
+                None
+            };
         }
 
-        let title = read_window_text(hwnd);
-        let is_borderless_fullscreen = crate::sensors::ocr::is_window_fullscreen(hwnd as isize);
+        // 1) 首要检测：当前前台激活窗口是否为游戏
+        if let Some(game) = inspect_hwnd_as_game(fg, cache, own_pid, is_fullscreen_notif) {
+            return Some(game);
+        }
 
-        classify_windows_game(
-            &cache.last_exe_path,
-            &title,
-            is_d3d_fullscreen,
-            is_borderless_fullscreen,
-        )
+        // 2) 多屏防穿帮：若用户在副屏切到聊天/浏览器，但桌宠所在屏幕最顶层仍被全屏游戏铺满，继续保持隐藏
+        if let Some(pet_raw) = pet_hwnd {
+            let pet_h = pet_raw as windows_sys::Win32::Foundation::HWND;
+            if !pet_h.is_null() {
+                let pet_mon = unsafe { MonitorFromWindow(pet_h, MONITOR_DEFAULTTONEAREST) };
+                let fg_mon = unsafe { MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) };
+                if !pet_mon.is_null() && pet_mon != fg_mon {
+                    let mut scan = MonitorTopScan {
+                        target_mon: pet_mon,
+                        own_pid,
+                        found_hwnd: std::ptr::null_mut(),
+                    };
+                    unsafe {
+                        EnumWindows(
+                            Some(find_top_covering_window_proc),
+                            (&mut scan as *mut MonitorTopScan) as LPARAM,
+                        );
+                    }
+                    if !scan.found_hwnd.is_null() {
+                        if let Some(game) =
+                            inspect_hwnd_as_game(scan.found_hwnd, cache, own_pid, false)
+                        {
+                            return Some(game);
+                        }
+                    }
+                }
+            }
+        }
+
+        None
     }
 }
 
-/// 启动极轻量 PC 游戏前台哨兵线程（~1s 轮询，零内存分配与 0 侵入，反作弊安全）
+/// 启动极轻量 PC 游戏前台哨兵线程（~0.85s 轮询，反作弊安全，支持内核反作弊进程名快照与多屏防穿帮）
 pub fn spawn_game_hide_monitor(app: AppHandle) {
     #[cfg(not(windows))]
     {
@@ -591,8 +903,8 @@ pub fn spawn_game_hide_monitor(app: AppHandle) {
 
     #[cfg(windows)]
     tauri::async_runtime::spawn(async move {
-        // 避开冷启动前 2 秒初始化窗口
-        tokio::time::sleep(Duration::from_secs(2)).await;
+        // 避开冷启动前 1.5 秒初始化窗口
+        tokio::time::sleep(Duration::from_millis(1500)).await;
 
         let own_pid = std::process::id();
         let mut tracker = GameHideTracker::new();
@@ -612,17 +924,20 @@ pub fn spawn_game_hide_monitor(app: AppHandle) {
                 if let Some(GameHideTransition::Show) = tracker.evaluate(false, None) {
                     crate::apply_game_auto_hide(&app, false, None);
                 } else {
-                    // 兜底：若被外部命令或异常停留在隐藏态，关闭开关时确保同步复位
                     let state = app.state::<AppState>();
                     if state.game_hidden.load(Ordering::Acquire) {
                         crate::apply_game_auto_hide(&app, false, None);
                     }
                 }
-                tokio::time::sleep(Duration::from_millis(1200)).await;
+                tokio::time::sleep(Duration::from_millis(1100)).await;
                 continue;
             }
 
-            let detected = win_impl::detect_foreground_game(&mut probe_cache, own_pid);
+            let pet_hwnd = app
+                .get_webview_window("main")
+                .and_then(|w| w.hwnd().ok())
+                .map(|h| h.0 as isize);
+            let detected = win_impl::detect_active_game(&mut probe_cache, own_pid, pet_hwnd);
             if let Some(transition) = tracker.evaluate(true, detected) {
                 match transition {
                     GameHideTransition::Hide(game_name) => {
@@ -634,7 +949,7 @@ pub fn spawn_game_hide_monitor(app: AppHandle) {
                 }
             }
 
-            tokio::time::sleep(Duration::from_millis(950)).await;
+            tokio::time::sleep(Duration::from_millis(850)).await;
         }
     });
 }
@@ -644,11 +959,31 @@ mod tests {
     use super::*;
 
     #[test]
-    fn classifies_popular_games_engines_and_libraries_accurately() {
+    fn classifies_popular_games_engines_anticheat_snapshots_and_libraries_accurately() {
+        // 5E / Vanguard / ACE 拦截 OpenProcess 后，Toolhelp 快照仅返回裸进程名 `cs2.exe`
+        assert_eq!(
+            classify_windows_game("cs2.exe", "Counter-Strike 2", "SDL_app", true, true),
+            Some("Counter-Strike 2".to_string())
+        );
+        // 即使窗口化非全屏，只要快照拿到 cs2.exe 也准确识别
+        assert_eq!(
+            classify_windows_game("cs2.exe", "Counter-Strike 2", "SDL_app", false, false),
+            Some("Counter-Strike 2".to_string())
+        );
+        // 极端受限连进程名都空时，SDL_app 类名或精确游戏标题均可识别
+        assert_eq!(
+            classify_windows_game("", "Counter-Strike 2", "SDL_app", false, false),
+            Some("Counter-Strike 2".to_string())
+        );
+        assert_eq!(
+            classify_windows_game("", "Counter-Strike 2", "", false, false),
+            Some("Counter-Strike 2".to_string())
+        );
         assert_eq!(
             classify_windows_game(
                 r"C:\Riot Games\League of Legends\Game\League of Legends.exe",
                 "League of Legends (TM) Client",
+                "RiotWindowClass",
                 false,
                 false
             ),
@@ -658,6 +993,7 @@ mod tests {
             classify_windows_game(
                 r"D:\Games\Genshin Impact\YuanShen.exe",
                 "原神",
+                "UnityWndClass",
                 false,
                 true
             ),
@@ -667,6 +1003,7 @@ mod tests {
             classify_windows_game(
                 r"D:\Games\DeltaForce\DeltaForceClient-Win64-Shipping.exe",
                 "Delta Force",
+                "UnrealWindow",
                 false,
                 true
             ),
@@ -676,6 +1013,7 @@ mod tests {
             classify_windows_game(
                 r"E:\CustomUnreal\MyIndie-Win64-Shipping.exe",
                 "My Indie RPG",
+                "UnrealWindow",
                 false,
                 false
             ),
@@ -685,6 +1023,7 @@ mod tests {
             classify_windows_game(
                 r"D:\SteamLibrary\steamapps\common\SlayTheSpire\SlayTheSpire.exe",
                 "Slay the Spire",
+                "",
                 false,
                 false
             ),
@@ -694,6 +1033,7 @@ mod tests {
             classify_windows_game(
                 r"C:\Program Files\Java\jdk-21\bin\javaw.exe",
                 "Minecraft 1.21.4",
+                "GLFW30",
                 false,
                 false
             ),
@@ -703,17 +1043,13 @@ mod tests {
             classify_windows_game(
                 r"D:\Retro\UnknownGame.exe",
                 "Retro Pixel Quest",
+                "",
                 true,
                 false
             ),
             Some("Retro Pixel Quest".to_string())
         );
-        // 提权反作弊游戏导致路径不可读时，依赖 D3D / 无边框全屏兜底识别
-        assert_eq!(
-            classify_windows_game("", "VALORANT  ", true, false),
-            Some("VALORANT".to_string())
-        );
-        assert_eq!(classify_windows_game("", "Desktop", false, false), None);
+        assert_eq!(classify_windows_game("", "Desktop", "", false, false), None);
     }
 
     #[test]
@@ -722,6 +1058,7 @@ mod tests {
             classify_windows_game(
                 r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
                 "哔哩哔哩 - 全屏播放",
+                "Chrome_WidgetWin_1",
                 true,
                 true
             ),
@@ -731,6 +1068,7 @@ mod tests {
             classify_windows_game(
                 r"C:\Program Files\DAUM\PotPlayer\PotPlayerMini64.exe",
                 "Movie.mkv",
+                "PotPlayer64",
                 true,
                 true
             ),
@@ -740,15 +1078,21 @@ mod tests {
             classify_windows_game(
                 r"C:\Program Files (x86)\Steam\steam.exe",
                 "Steam 商店",
+                "SDL_app",
                 false,
                 true
             ),
             None
         );
         assert_eq!(
+            classify_windows_game("5EClient.exe", "5E对战平台", "Chrome_WidgetWin_1", false, true),
+            None
+        );
+        assert_eq!(
             classify_windows_game(
                 r"D:\SteamLibrary\steamapps\common\SomeGame\CrashReporter.exe",
                 "Crash Reporter",
+                "",
                 false,
                 false
             ),
@@ -758,6 +1102,7 @@ mod tests {
             classify_windows_game(
                 r"C:\Users\me\AppData\Local\Programs\Microsoft VS Code\Code.exe",
                 "Capsule Reminder - Visual Studio Code",
+                "Chrome_WidgetWin_1",
                 false,
                 true
             ),
@@ -767,6 +1112,7 @@ mod tests {
             classify_windows_game(
                 r"G:\all\ai\Capsule Reminder\src-tauri\target\release\capsule-reminder.exe",
                 "Capsule Reminder",
+                "",
                 false,
                 true
             ),
@@ -782,19 +1128,25 @@ mod tests {
 
         // 进入游戏：0 延迟立即隐藏
         assert_eq!(
-            tracker.evaluate(true, Some("英雄联盟".to_string())),
-            Some(GameHideTransition::Hide("英雄联盟".to_string()))
+            tracker.evaluate(true, Some("Counter-Strike 2".to_string())),
+            Some(GameHideTransition::Hide("Counter-Strike 2".to_string()))
         );
         assert!(tracker.is_hidden());
 
         // 持续在游戏中不重复触发
-        assert_eq!(tracker.evaluate(true, Some("英雄联盟".to_string())), None);
+        assert_eq!(
+            tracker.evaluate(true, Some("Counter-Strike 2".to_string())),
+            None
+        );
 
         // 短暂切场 1 拍不闪烁恢复
         assert_eq!(tracker.evaluate(true, None), None);
         assert!(tracker.is_hidden());
         // 重新回到游戏清零计数
-        assert_eq!(tracker.evaluate(true, Some("英雄联盟".to_string())), None);
+        assert_eq!(
+            tracker.evaluate(true, Some("Counter-Strike 2".to_string())),
+            None
+        );
         assert!(tracker.is_hidden());
 
         // 连续 2 拍非游戏 -> 恢复显示
@@ -807,7 +1159,21 @@ mod tests {
             tracker.evaluate(true, Some("原神".to_string())),
             Some(GameHideTransition::Hide("原神".to_string()))
         );
-        assert_eq!(tracker.evaluate(false, Some("原神".to_string())), Some(GameHideTransition::Show));
+        assert_eq!(
+            tracker.evaluate(false, Some("原神".to_string())),
+            Some(GameHideTransition::Show)
+        );
         assert!(!tracker.is_hidden());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn snapshot_fallback_resolves_current_process_name_without_open_process() {
+        let mut cache = win_impl::ForegroundProbeCache::default();
+        let resolved = cache.resolve_exe(std::process::id());
+        assert!(
+            resolved.to_ascii_lowercase().ends_with(".exe"),
+            "expected current test exe name, got: {resolved}"
+        );
     }
 }

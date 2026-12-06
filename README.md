@@ -37,8 +37,8 @@ Capsule Reminder 是一款面向 Windows 10/11 的超轻量级悬浮胶囊定时
 ## 下载、安装与首次启动说明
 
 ### 1. 获取方式
-- **安装版（推荐）**：下载并运行 `Capsule Reminder_1.1.4_x64-setup.exe`（简体中文安装向导）。
-- **免安装便携版**：下载 `Capsule-Reminder-v1.1.4-windows-x64-portable.zip`，解压整个文件夹后双击 `capsule-reminder.exe`。
+- **安装版（推荐）**：下载并运行 `Capsule Reminder_1.1.5_x64-setup.exe`（简体中文安装向导）。
+- **免安装便携版**：下载 `Capsule-Reminder-v1.1.5-windows-x64-portable.zip`，解压整个文件夹后双击 `capsule-reminder.exe`。
 
 > **关于 Windows Defender SmartScreen 首次拦截提示**
 > 本项目为个人开源发布、暂未购买商业 EV 代码签名证书，首次运行安装包或可执行文件时，Windows 可能弹出「Windows 已保护你的电脑」蓝色提示窗。请点击 **「更多信息」→「仍要运行」** 即可正常安装或启动。

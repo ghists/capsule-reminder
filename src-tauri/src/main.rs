@@ -632,6 +632,9 @@ pub fn set_pet_auto_peek(app: &AppHandle, active: bool) -> Result<String, String
         .get_webview_window("main")
         .ok_or_else(|| "未找到主胶囊窗口".to_string())?;
     let state = app.state::<AppState>();
+    if state.game_hidden.load(Ordering::Acquire) {
+        return Ok("none".to_string());
+    }
 
     let (is_pet_idle, dock_edge, saved_free_pos, manual_peek) = {
         let is_pet = state
@@ -1238,7 +1241,7 @@ pub fn apply_dnd_mode(app: &AppHandle, enabled: bool) -> Result<Config, String> 
     Ok(updated_cfg)
 }
 
-/// 响应 PC 游戏前后台切换：进入游戏时自动隐藏主窗口与右键浮窗并通知前端暂停渲染，退出或切回桌面自动无焦点恢复
+/// 响应 PC 游戏前后台切换：进入游戏时在 UI 主线程原子隐藏主窗口与右键浮窗并通知前端暂停渲染，退出或切回桌面自动无焦点恢复
 pub fn apply_game_auto_hide(app: &AppHandle, hidden: bool, game_name: Option<String>) {
     let state = app.state::<AppState>();
     let prev_hidden = state.game_hidden.swap(hidden, Ordering::AcqRel);
@@ -1246,24 +1249,35 @@ pub fn apply_game_auto_hide(app: &AppHandle, hidden: bool, game_name: Option<Str
         *guard = if hidden { game_name.clone() } else { None };
     }
 
-    if hidden {
-        hide_pet_context_menu(app);
-        if let Some(win) = app.get_webview_window("main") {
-            let was_visible = win.is_visible().unwrap_or(true);
-            if was_visible {
-                state.game_did_hide_window.store(true, Ordering::Release);
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let st = handle.state::<AppState>();
+        if hidden {
+            hide_pet_context_menu(&handle);
+            if let Some(win) = handle.get_webview_window("main") {
+                let was_visible = win.is_visible().unwrap_or(true);
+                if was_visible {
+                    st.game_did_hide_window.store(true, Ordering::Release);
+                }
+                #[cfg(windows)]
+                if let Ok(hwnd) = win.hwnd() {
+                    use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
+                    unsafe {
+                        ShowWindow(hwnd.0 as windows_sys::Win32::Foundation::HWND, SW_HIDE);
+                    }
+                }
+                let _ = win.hide();
             }
-            let _ = win.hide();
-        }
-    } else {
-        let should_restore = state.game_did_hide_window.swap(false, Ordering::AcqRel);
-        if should_restore {
-            if let Some(win) = app.get_webview_window("main") {
-                show_window_no_activate(&win);
-                let _ = win.set_always_on_top(true);
+        } else {
+            let should_restore = st.game_did_hide_window.swap(false, Ordering::AcqRel);
+            if should_restore {
+                if let Some(win) = handle.get_webview_window("main") {
+                    show_window_no_activate(&win);
+                    let _ = win.set_always_on_top(true);
+                }
             }
         }
-    }
+    });
 
     if prev_hidden != hidden {
         let _ = app.emit(
