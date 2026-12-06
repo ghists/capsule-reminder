@@ -710,7 +710,7 @@ mod tests {
         let payload = load_skin(&dir, "neko");
         assert!(!payload.degraded);
         assert_eq!(payload.manifest.layout.idle_mode, "pet");
-        assert_eq!(payload.manifest.layout.idle_width, 300.0);
+        assert_eq!(payload.manifest.layout.idle_width, 360.0);
         assert_eq!(payload.manifest.layout.idle_height, 48.0);
         assert!(!payload.assets.pet_idle.is_empty());
         assert!(!payload.assets.pet_hover.is_empty());

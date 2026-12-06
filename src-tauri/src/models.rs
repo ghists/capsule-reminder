@@ -779,6 +779,9 @@ pub struct SkinLayout {
     /// 是否允许桌宠自由拖放至桌面任意位置（拖近左右边缘 28px 内自动贴边吸附）
     #[serde(default = "default_true_pet")]
     pub pet_free_drag: bool,
+    /// 骨骼桌宠是否在脚下渲染 KuroCat 同款迷你机械键盘与小白鼠（None 时由 rig.showPaws 自动决定）
+    #[serde(default)]
+    pub pet_show_desk: Option<bool>,
 }
 
 impl Default for SkinLayout {
@@ -792,6 +795,7 @@ impl Default for SkinLayout {
             pet_trigger: "click".to_string(),
             pet_flip_on_left: true,
             pet_free_drag: true,
+            pet_show_desk: None,
         }
     }
 }
@@ -803,12 +807,12 @@ impl SkinLayout {
 
     pub fn normalized_idle_size(&self) -> (f64, f64) {
         let w = if self.idle_width.is_finite() {
-            self.idle_width.clamp(48.0, 300.0)
+            self.idle_width.clamp(48.0, 360.0)
         } else {
             112.0
         };
         let h = if self.idle_height.is_finite() {
-            self.idle_height.clamp(48.0, 320.0)
+            self.idle_height.clamp(48.0, 380.0)
         } else {
             128.0
         };

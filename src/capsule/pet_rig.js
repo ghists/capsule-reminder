@@ -1,5 +1,132 @@
-// 兼容 KuroCat layers.json 协议的 15 层 2D 骨骼活体桌宠渲染引擎
-// 特性：眼神跟随全局鼠标、自然眨眼、摸头弯弯笑眼/腮红/飘爱心、尾巴/呆毛/侧马尾/耳坠物理摆动、打字/点鼠标小猫爪联动、久置打盹、零方框发光
+// 兼容 KuroCat layers.json 协议的 15 层 2D 骨骼活体桌宠渲染引擎（含立体 65% 机械键盘与联动小白鼠）
+// 特性：眼神跟随全局鼠标、自然眨眼、摸头弯弯笑眼/腮红/飘爱心、尾巴/呆毛/侧马尾/耳坠物理摆动、
+//       立体 65% 机械键盘实时亮灯、小白鼠位移与左右键高亮、左右小猫爪精准拍键与握鼠标、久置打盹、零方框发光
+
+const KB_TOTAL_ROWS = 5;
+const KB_TOTAL_UNITS = 16;
+
+// 66 键 65% 布局，索引 0..65 与后端 pet_input.rs KEY_SLOT_TABLE 严格一一对应
+const KEYBOARD_65_KEYS = [
+  // Row 0 (slots 0..14)
+  { id: "esc", label: "Esc", row: 0, u: 0, w: 1, side: "left", accent: "orange" },
+  { id: "1", label: "1", row: 0, u: 1, w: 1, side: "left" },
+  { id: "2", label: "2", row: 0, u: 2, w: 1, side: "left" },
+  { id: "3", label: "3", row: 0, u: 3, w: 1, side: "left" },
+  { id: "4", label: "4", row: 0, u: 4, w: 1, side: "left" },
+  { id: "5", label: "5", row: 0, u: 5, w: 1, side: "left" },
+  { id: "6", label: "6", row: 0, u: 6, w: 1, side: "right" },
+  { id: "7", label: "7", row: 0, u: 7, w: 1, side: "right" },
+  { id: "8", label: "8", row: 0, u: 8, w: 1, side: "right" },
+  { id: "9", label: "9", row: 0, u: 9, w: 1, side: "right" },
+  { id: "0", label: "0", row: 0, u: 10, w: 1, side: "right" },
+  { id: "-", label: "-", row: 0, u: 11, w: 1, side: "right" },
+  { id: "=", label: "=", row: 0, u: 12, w: 1, side: "right" },
+  { id: "bksp", label: "⌫", row: 0, u: 13, w: 2, side: "right", accent: "mod" },
+  { id: "del", label: "Del", row: 0, u: 15, w: 1, side: "right", accent: "mod" },
+  // Row 1 (slots 15..29)
+  { id: "tab", label: "Tab", row: 1, u: 0, w: 1.5, side: "left", accent: "mod" },
+  { id: "q", label: "Q", row: 1, u: 1.5, w: 1, side: "left" },
+  { id: "w", label: "W", row: 1, u: 2.5, w: 1, side: "left" },
+  { id: "e", label: "E", row: 1, u: 3.5, w: 1, side: "left" },
+  { id: "r", label: "R", row: 1, u: 4.5, w: 1, side: "left" },
+  { id: "t", label: "T", row: 1, u: 5.5, w: 1, side: "left" },
+  { id: "y", label: "Y", row: 1, u: 6.5, w: 1, side: "right" },
+  { id: "u", label: "U", row: 1, u: 7.5, w: 1, side: "right" },
+  { id: "i", label: "I", row: 1, u: 8.5, w: 1, side: "right" },
+  { id: "o", label: "O", row: 1, u: 9.5, w: 1, side: "right" },
+  { id: "p", label: "P", row: 1, u: 10.5, w: 1, side: "right" },
+  { id: "[", label: "[", row: 1, u: 11.5, w: 1, side: "right" },
+  { id: "]", label: "]", row: 1, u: 12.5, w: 1, side: "right" },
+  { id: "\\", label: "\\", row: 1, u: 13.5, w: 1.5, side: "right", accent: "mod" },
+  { id: "pgup", label: "Up", row: 1, u: 15, w: 1, side: "right", accent: "mod" },
+  // Row 2 (slots 30..43)
+  { id: "caps", label: "Cap", row: 2, u: 0, w: 1.75, side: "left", accent: "mod" },
+  { id: "a", label: "A", row: 2, u: 1.75, w: 1, side: "left" },
+  { id: "s", label: "S", row: 2, u: 2.75, w: 1, side: "left" },
+  { id: "d", label: "D", row: 2, u: 3.75, w: 1, side: "left" },
+  { id: "f", label: "F", row: 2, u: 4.75, w: 1, side: "left" },
+  { id: "g", label: "G", row: 2, u: 5.75, w: 1, side: "left" },
+  { id: "h", label: "H", row: 2, u: 6.75, w: 1, side: "right" },
+  { id: "j", label: "J", row: 2, u: 7.75, w: 1, side: "right" },
+  { id: "k", label: "K", row: 2, u: 8.75, w: 1, side: "right" },
+  { id: "l", label: "L", row: 2, u: 9.75, w: 1, side: "right" },
+  { id: ";", label: ";", row: 2, u: 10.75, w: 1, side: "right" },
+  { id: "'", label: "'", row: 2, u: 11.75, w: 1, side: "right" },
+  { id: "enter", label: "↵", row: 2, u: 12.75, w: 2.25, side: "right", accent: "orange" },
+  { id: "pgdn", label: "Dn", row: 2, u: 15, w: 1, side: "right", accent: "mod" },
+  // Row 3 (slots 44..56)
+  { id: "lshift", label: "⇧", row: 3, u: 0, w: 2.25, side: "left", accent: "mod" },
+  { id: "z", label: "Z", row: 3, u: 2.25, w: 1, side: "left" },
+  { id: "x", label: "X", row: 3, u: 3.25, w: 1, side: "left" },
+  { id: "c", label: "C", row: 3, u: 4.25, w: 1, side: "left" },
+  { id: "v", label: "V", row: 3, u: 5.25, w: 1, side: "left" },
+  { id: "b", label: "B", row: 3, u: 6.25, w: 1, side: "left" },
+  { id: "n", label: "N", row: 3, u: 7.25, w: 1, side: "right" },
+  { id: "m", label: "M", row: 3, u: 8.25, w: 1, side: "right" },
+  { id: ",", label: ",", row: 3, u: 9.25, w: 1, side: "right" },
+  { id: ".", label: ".", row: 3, u: 10.25, w: 1, side: "right" },
+  { id: "/", label: "/", row: 3, u: 11.25, w: 1, side: "right" },
+  { id: "rshift", label: "⇧", row: 3, u: 12.25, w: 1.75, side: "right", accent: "mod" },
+  { id: "up", label: "↑", row: 3, u: 14, w: 1, side: "right", accent: "mod" },
+  // Row 4 (slots 57..65)
+  { id: "lctrl", label: "Ctrl", row: 4, u: 0, w: 1.25, side: "left", accent: "mod" },
+  { id: "win", label: "❖", row: 4, u: 1.25, w: 1.25, side: "left", accent: "mod" },
+  { id: "lalt", label: "Alt", row: 4, u: 2.5, w: 1.25, side: "left", accent: "mod" },
+  { id: "space", label: "", row: 4, u: 3.75, w: 6.25, side: "left" },
+  { id: "ralt", label: "Alt", row: 4, u: 10, w: 1.25, side: "right", accent: "mod" },
+  { id: "rctrl", label: "Fn", row: 4, u: 11.25, w: 1.75, side: "right", accent: "mod" },
+  { id: "left", label: "←", row: 4, u: 13, w: 1, side: "right", accent: "mod" },
+  { id: "down", label: "↓", row: 4, u: 14, w: 1, side: "right", accent: "mod" },
+  { id: "right", label: "→", row: 4, u: 15, w: 1, side: "right", accent: "mod" },
+];
+
+// 与 KuroCat 65% 布局一致的逻辑舞台坐标系（420 x 408）
+const STAGE_W = 420;
+const STAGE_H = 408;
+const CAT_CENTER_X = 210;
+const CAT_BASE_Y = 302;
+const CAT_HEIGHT = 226;
+const KB_CENTER_X = 236;
+const KB_CENTER_Y = 344;
+const KB_WIDTH = 264;
+const KB_HEIGHT = 76;
+const KB_TILT_RAD = (3.4 * Math.PI) / 180;
+const MOUSE_BASE_X = 64;
+const MOUSE_BASE_Y = 326;
+
+function roundRectPath(ctx, x, y, w, h, r) {
+  const rr = Math.min(r, w * 0.5, h * 0.5);
+  ctx.beginPath();
+  ctx.moveTo(x + rr, y);
+  ctx.lineTo(x + w - rr, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + rr);
+  ctx.lineTo(x + w, y + h - rr);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - rr, y + h);
+  ctx.lineTo(x + rr, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - rr);
+  ctx.lineTo(x, y + rr);
+  ctx.quadraticCurveTo(x, y, x + rr, y);
+  ctx.closePath();
+}
+
+function trapezoidPath(ctx, topHalfW, botHalfW, topY, botY, r) {
+  const rad = Math.max(1, r);
+  ctx.beginPath();
+  ctx.moveTo(-topHalfW + rad, topY);
+  ctx.lineTo(topHalfW - rad, topY);
+  ctx.quadraticCurveTo(topHalfW, topY, topHalfW + (botHalfW - topHalfW) * 0.08, topY + rad);
+  ctx.lineTo(botHalfW - (botHalfW - topHalfW) * 0.06, botY - rad);
+  ctx.quadraticCurveTo(botHalfW, botY, botHalfW - rad, botY);
+  ctx.lineTo(-botHalfW + rad, botY);
+  ctx.quadraticCurveTo(-botHalfW, botY, -botHalfW + (botHalfW - topHalfW) * 0.06, botY - rad);
+  ctx.lineTo(-topHalfW - (botHalfW - topHalfW) * 0.08, topY + rad);
+  ctx.quadraticCurveTo(-topHalfW, topY, -topHalfW + rad, topY);
+  ctx.closePath();
+}
+
+function deskWidthScale(localY) {
+  return 0.94 + ((localY + KB_HEIGHT * 0.5) / KB_HEIGHT) * 0.09;
+}
 
 export function createPetRigEngine({ canvasEl, convertFileSrc }) {
   const ctx = canvasEl ? canvasEl.getContext("2d") : null;
@@ -12,11 +139,16 @@ export function createPetRigEngine({ canvasEl, convertFileSrc }) {
   let eyesMeta = null;
   let pawsMeta = null;
   let showPaws = false;
+  let showDesk = false;
 
   let visible = false;
   let rafId = null;
   let lastFrameMs = 0;
   let elapsed = 0;
+
+  // 静态键盘离屏缓存（单次烘焙机壳与 66 枚未按压键帽，运行时 0 额外 CPU 开销）
+  let kbCacheCanvas = null;
+  let kbCacheKey = "";
 
   // 互动与动画状态
   let targetLookX = 0;
@@ -36,6 +168,23 @@ export function createPetRigEngine({ canvasEl, convertFileSrc }) {
   let lastTapAt = 0;
   let lastHeartAt = 0;
 
+  // 65% 键盘按压状态与小白鼠联动状态
+  const keyPress = new Float32Array(KEYBOARD_65_KEYS.length);
+  const keyHeld = new Uint8Array(KEYBOARD_65_KEYS.length);
+  let kbBounce = 0;
+
+  let mouseTargetOx = 0;
+  let mouseTargetOy = 0;
+  let mouseOx = 0;
+  let mouseOy = 0;
+  let mouseLeftDown = false;
+  let mouseRightDown = false;
+  let mouseMiddleDown = false;
+  let mouseLeftPress = 0;
+  let mouseRightPress = 0;
+  let mouseMiddlePress = 0;
+  let lastMouseActiveAt = -10000;
+
   // 自然眨眼与猫耳微抖
   let isBlinking = false;
   let blinkProgress = 0;
@@ -44,38 +193,82 @@ export function createPetRigEngine({ canvasEl, convertFileSrc }) {
   let earTwitchR = 0;
   let nextEarTwitchAt = performance.now() + 3400 + Math.random() * 4800;
 
-  // 左右动态小猫爪状态（敲键盘/点鼠标时从蝴蝶结下方自然伸出拍动，静止后平滑隐退）
+  // 左右小猫爪状态（坐标系：启用键鼠时为 420x408 舞台坐标，否则为 1024 rig 坐标）
   const leftPaw = {
     active: 0,
     impact: 0,
     lastAt: -10000,
-    tx: 430,
-    ty: 875,
-    x: 430,
-    y: 840,
+    mode: "idle", // "idle" | "mouse" | "key"
+    tx: MOUSE_BASE_X,
+    ty: MOUSE_BASE_Y + 4,
+    x: CAT_CENTER_X - 24,
+    y: CAT_BASE_Y,
   };
   const rightPaw = {
     active: 0,
     impact: 0,
     lastAt: -10000,
-    tx: 595,
-    ty: 875,
-    x: 595,
-    y: 840,
+    mode: "idle",
+    tx: KB_CENTER_X + 20,
+    ty: KB_CENTER_Y,
+    x: CAT_CENTER_X + 24,
+    y: CAT_BASE_Y,
   };
 
-  // 画布内漂浮爱心与打盹 Zzz 粒子（绝不超出透明画布边界被方框裁切）
   const hearts = [];
   const zzzParticles = [];
   let lastZzzAt = 0;
 
-  function loadRig(rigData) {
+  function getKeyRectInKbLocal(key) {
+    const padX = 7;
+    const padY = 6;
+    const innerW = KB_WIDTH - padX * 2;
+    const innerH = KB_HEIGHT - padY * 2;
+    const rowH = innerH / KB_TOTAL_ROWS;
+    const unitW = innerW / KB_TOTAL_UNITS;
+    const gap = 0.9;
+
+    // 面向猫咪视角（Space 在最靠近猫的顶排，Esc 在底排）
+    const screenRowTop = KB_TOTAL_ROWS - (key.row + 1);
+    const screenUStart = KB_TOTAL_UNITS - (key.u + key.w);
+    const rowCenterFrac = (screenRowTop + 0.5) / KB_TOTAL_ROWS;
+    const depthScale = 0.94 + rowCenterFrac * 0.09;
+
+    const rawX = -innerW * 0.5 + screenUStart * unitW + gap * 0.5;
+    const rawW = key.w * unitW - gap;
+    return {
+      x: rawX * depthScale,
+      y: -innerH * 0.5 + screenRowTop * rowH + gap * 0.5,
+      w: rawW * depthScale,
+      h: rowH - gap - 0.8,
+    };
+  }
+
+  function getKeyStageCenter(slotIdx) {
+    const key = KEYBOARD_65_KEYS[slotIdx];
+    if (!key) return { x: KB_CENTER_X, y: KB_CENTER_Y };
+    const r = getKeyRectInKbLocal(key);
+    const lx = r.x + r.w * 0.5;
+    const ly = r.y + r.h * 0.5;
+    const c = Math.cos(KB_TILT_RAD);
+    const s = Math.sin(KB_TILT_RAD);
+    return {
+      x: KB_CENTER_X + lx * c - ly * s,
+      y: KB_CENTER_Y + lx * s + ly * c,
+    };
+  }
+
+  function loadRig(rigData, layoutOpts = null) {
     if (!rigData || !Array.isArray(rigData.layers) || rigData.layers.length === 0) {
       clearRig();
       return false;
     }
 
-    const sig = `${rigData.layers.length}:${rigData.layers.map((l) => `${l.name}:${l.resolved_path}`).join("|")}`;
+    const wantDesk =
+      typeof layoutOpts?.pet_show_desk === "boolean"
+        ? layoutOpts.pet_show_desk
+        : Boolean(rigData.showPaws && rigData.paws);
+    const sig = `${wantDesk ? 1 : 0}:${rigData.layers.length}:${rigData.layers.map((l) => `${l.name}:${l.resolved_path}`).join("|")}`;
     if (sig === rigSig && layers.length > 0) {
       return true;
     }
@@ -94,6 +287,7 @@ export function createPetRigEngine({ canvasEl, convertFileSrc }) {
         }
       : null;
     showPaws = Boolean(rigData.showPaws && rigData.paws);
+    showDesk = wantDesk;
     pawsMeta = rigData.paws
       ? {
           leftShoulder: rigData.paws.leftShoulder,
@@ -140,7 +334,12 @@ export function createPetRigEngine({ canvasEl, convertFileSrc }) {
       bounds = { x: minX, y: minY, w: Math.max(1, maxX - minX), h: Math.max(1, maxY - minY) };
     }
 
-    if (pawsMeta) {
+    if (showDesk) {
+      leftPaw.x = MOUSE_BASE_X + 6;
+      leftPaw.y = MOUSE_BASE_Y + 4;
+      rightPaw.x = KB_CENTER_X + 20;
+      rightPaw.y = KB_CENTER_Y - 12;
+    } else if (pawsMeta) {
       leftPaw.x = pawsMeta.leftShoulder.x - 18;
       leftPaw.y = pawsMeta.leftShoulder.y + 92;
       rightPaw.x = pawsMeta.rightShoulder.x + 18;
@@ -160,6 +359,9 @@ export function createPetRigEngine({ canvasEl, convertFileSrc }) {
     eyesMeta = null;
     pawsMeta = null;
     showPaws = false;
+    showDesk = false;
+    keyPress.fill(0);
+    keyHeld.fill(0);
     hearts.length = 0;
     zzzParticles.length = 0;
     if (ctx && canvasEl) {
@@ -230,12 +432,12 @@ export function createPetRigEngine({ canvasEl, convertFileSrc }) {
   function onPointerPet(normX, normY, moveDistPx) {
     const now = performance.now();
     lastActivityAt = now;
-    // 在画布内轻抚时顺畅引导视线与歪头
     targetLookX = Math.max(-1, Math.min(1, (normX - 0.5) * 1.9));
-    targetLookY = Math.max(-1, Math.min(1, (normY - 0.48) * 1.7));
+    targetLookY = Math.max(-1, Math.min(1, (normY - 0.42) * 1.7));
 
-    // 在头部/脸颊区域来回抚摸，激发开心笑眼、脸红与冒爱心
-    if (normY <= 0.68 && moveDistPx >= 1.5) {
+    // 头部抚摸热区（带键鼠时位于上方 60%，纯立绘时上方 68%）
+    const headCutoff = showDesk ? 0.62 : 0.68;
+    if (normY <= headCutoff && moveDistPx >= 1.5) {
       const gain = Math.min(0.16, moveDistPx * 0.011);
       petEnergy = Math.min(1.0, petEnergy + gain);
       targetHeadTilt = Math.max(-0.14, Math.min(0.14, (normX - 0.5) * 0.28));
@@ -266,26 +468,110 @@ export function createPetRigEngine({ canvasEl, convertFileSrc }) {
       targetLookY = Math.max(-1, Math.min(1, pulse.look_y));
     }
 
-    const hadAction = Boolean(pulse.left_tap || pulse.right_tap || pulse.mouse_tap);
-    if (hadAction) {
+    if (Number.isFinite(pulse.mouse_nx) && Number.isFinite(pulse.mouse_ny)) {
+      mouseTargetOx = (pulse.mouse_nx - 0.5) * 26;
+      mouseTargetOy = (pulse.mouse_ny - 0.5) * 18;
+    }
+
+    const prevL = mouseLeftDown;
+    const prevR = mouseRightDown;
+    mouseLeftDown = Boolean(pulse.mouse_left);
+    mouseRightDown = Boolean(pulse.mouse_right);
+    mouseMiddleDown = Boolean(pulse.mouse_middle);
+
+    const mouseActive = Boolean(pulse.mouse_moved || pulse.mouse_tap || mouseLeftDown || mouseRightDown || mouseMiddleDown);
+    if (mouseActive) {
+      lastMouseActiveAt = now;
+      lastActivityAt = now;
+    }
+
+    // 同步当前按住的 65% 键盘键帽槽位
+    keyHeld.fill(0);
+    if (Array.isArray(pulse.active_slots)) {
+      for (const s of pulse.active_slots) {
+        if (s >= 0 && s < keyHeld.length) {
+          keyHeld[s] = 1;
+        }
+      }
+    }
+
+    const tappedSlots = Array.isArray(pulse.tapped_slots) ? pulse.tapped_slots : [];
+    const hadKeyTap = tappedSlots.length > 0 || Boolean(pulse.left_tap || pulse.right_tap);
+    if (hadKeyTap || pulse.mouse_tap) {
       lastActivityAt = now;
       lastTapAt = now;
     }
 
-    if (pulse.left_tap && pawsMeta) {
-      leftPaw.lastAt = now;
-      leftPaw.impact = 1.0;
-      leftPaw.tx = pawsMeta.leftShoulder.x - 54 + (Math.random() - 0.5) * 58;
-      leftPaw.ty = pawsMeta.leftShoulder.y + 116 + (Math.random() - 0.5) * 26;
-      if (Math.random() < 0.22) earTwitchL = Math.max(earTwitchL, 0.55);
+    if (hadKeyTap) {
+      kbBounce = Math.min(1.0, kbBounce + 0.65);
     }
 
-    if ((pulse.right_tap || pulse.mouse_tap) && pawsMeta) {
-      rightPaw.lastAt = now;
-      rightPaw.impact = 1.0;
-      rightPaw.tx = pawsMeta.rightShoulder.x + 54 + (Math.random() - 0.5) * 58;
-      rightPaw.ty = pawsMeta.rightShoulder.y + 116 + (Math.random() - 0.5) * 26;
-      if (Math.random() < 0.22) earTwitchR = Math.max(earTwitchR, 0.55);
+    if (showDesk && pawsMeta) {
+      // 按键帽在画布上的实际左右屏幕坐标分配给屏幕左爪 / 屏幕右爪（面向猫咪视角，杜绝双爪交叉）
+      let hitLeftPt = null;
+      let hitRightPt = null;
+      for (const s of tappedSlots) {
+        if (!KEYBOARD_65_KEYS[s]) continue;
+        keyPress[s] = 1.0;
+        const pt = getKeyStageCenter(s);
+        if (pt.x < CAT_CENTER_X) hitLeftPt = pt;
+        else hitRightPt = pt;
+      }
+
+      if (hitLeftPt) {
+        leftPaw.mode = "key";
+        leftPaw.lastAt = now;
+        leftPaw.impact = 1.0;
+        leftPaw.tx = hitLeftPt.x;
+        leftPaw.ty = hitLeftPt.y;
+        if (Math.random() < 0.2) earTwitchL = Math.max(earTwitchL, 0.55);
+      } else if (pulse.right_tap && tappedSlots.length === 0) {
+        const pt = getKeyStageCenter(37); // 屏幕左侧区
+        leftPaw.mode = "key";
+        leftPaw.lastAt = now;
+        leftPaw.impact = 1.0;
+        leftPaw.tx = pt.x + (Math.random() - 0.5) * 26;
+        leftPaw.ty = pt.y + (Math.random() - 0.5) * 12;
+      }
+
+      if (hitRightPt) {
+        rightPaw.mode = "key";
+        rightPaw.lastAt = now;
+        rightPaw.impact = 1.0;
+        rightPaw.tx = hitRightPt.x;
+        rightPaw.ty = hitRightPt.y;
+        if (Math.random() < 0.2) earTwitchR = Math.max(earTwitchR, 0.55);
+      } else if (pulse.left_tap && tappedSlots.length === 0) {
+        const pt = getKeyStageCenter(17); // 屏幕右侧区
+        rightPaw.mode = "key";
+        rightPaw.lastAt = now;
+        rightPaw.impact = 1.0;
+        rightPaw.tx = pt.x + (Math.random() - 0.5) * 26;
+        rightPaw.ty = pt.y + (Math.random() - 0.5) * 12;
+      }
+
+      // 鼠标移动/点击时，若屏幕左爪刚没在敲键盘，则左爪自然搭上小白鼠并随鼠标滑动与按压
+      const leftRecentlyTyped = leftPaw.mode === "key" && now - leftPaw.lastAt < 260;
+      if (!leftRecentlyTyped && (mouseActive || (mouseLeftDown && !prevL) || (mouseRightDown && !prevR))) {
+        leftPaw.mode = "mouse";
+        leftPaw.lastAt = now;
+        if (pulse.mouse_tap) {
+          leftPaw.impact = 0.85;
+        }
+      }
+    } else if (pawsMeta) {
+      if (pulse.left_tap) {
+        leftPaw.lastAt = now;
+        leftPaw.impact = 1.0;
+        leftPaw.tx = pawsMeta.leftShoulder.x - 54 + (Math.random() - 0.5) * 58;
+        leftPaw.ty = pawsMeta.leftShoulder.y + 116 + (Math.random() - 0.5) * 26;
+      }
+      if (pulse.right_tap || pulse.mouse_tap) {
+        rightPaw.lastAt = now;
+        rightPaw.impact = 1.0;
+        rightPaw.tx = pawsMeta.rightShoulder.x + 54 + (Math.random() - 0.5) * 58;
+        rightPaw.ty = pawsMeta.rightShoulder.y + 116 + (Math.random() - 0.5) * 26;
+      }
     }
   }
 
@@ -305,27 +591,253 @@ export function createPetRigEngine({ canvasEl, convertFileSrc }) {
     return { cssW, cssH };
   }
 
-  function drawRigDynamicPaw(paw, shoulder, activeAlpha, isLeft, breath) {
+  function getAccentColor() {
+    const raw = getComputedStyle(document.documentElement).getPropertyValue("--accent-color").trim();
+    return raw || "#f497b6";
+  }
+
+  function drawSingleKeycap(targetCtx, key, press, accentTop) {
+    const r = getKeyRectInKbLocal(key);
+    const x = r.x;
+    const y = r.y + press * 2.0;
+    const w = r.w;
+    const h = r.h;
+
+    let topColor = "#f8f8f5";
+    let sideColor = "#d0d2cc";
+    if (press > 0.14) {
+      topColor = accentTop;
+      sideColor = "#b55d7c";
+    } else if (key.accent === "orange") {
+      topColor = "#f4a524";
+      sideColor = "#c27a10";
+    } else if (key.accent === "mod") {
+      topColor = "#efefeb";
+      sideColor = "#c7c9c3";
+    }
+
+    if (press > 0.01) {
+      targetCtx.fillStyle = "#d4d6d1";
+      targetCtx.fillRect(x - 0.4, r.y - 0.4, w + 0.8, h + 3.6);
+    }
+
+    targetCtx.fillStyle = sideColor;
+    roundRectPath(targetCtx, x, y + 1.4, w, h, 1.8);
+    targetCtx.fill();
+
+    targetCtx.fillStyle = topColor;
+    roundRectPath(targetCtx, x, y, w, h - 0.9, 1.8);
+    targetCtx.fill();
+
+    if (key.label) {
+      const len = key.label.length;
+      const fontSize = len >= 3 ? 5.3 : len === 2 ? 6.2 : 7.4;
+      targetCtx.save();
+      targetCtx.translate(x + w * 0.5, y + (h - 0.9) * 0.5);
+      // 面向猫咪倒置键帽字符（与 KuroCat 经典视角一致）
+      targetCtx.rotate(Math.PI);
+      targetCtx.font = `700 ${fontSize}px "Segoe UI", system-ui, sans-serif`;
+      targetCtx.fillStyle =
+        press > 0.14 ? "#14161a" : key.accent === "orange" ? "#ffffff" : "#2c2f36";
+      targetCtx.textAlign = "center";
+      targetCtx.textBaseline = "middle";
+      targetCtx.fillText(key.label, 0, 0);
+      targetCtx.restore();
+    }
+  }
+
+  function ensureKeyboardCache(scaleHint) {
+    const topHalfW = (KB_WIDTH * deskWidthScale(-KB_HEIGHT * 0.5)) * 0.5;
+    const botHalfW = (KB_WIDTH * deskWidthScale(KB_HEIGHT * 0.5)) * 0.5;
+    const halfH = KB_HEIGHT * 0.5;
+    const cacheScale = Math.min(2.5, Math.max(1.5, Math.ceil(scaleHint * 2) / 2));
+    const padMargin = 16;
+    const cacheLogW = Math.ceil(botHalfW * 2 + padMargin * 2);
+    const cacheLogH = Math.ceil(KB_HEIGHT + padMargin * 2);
+    const nextKey = `${cacheScale}|${cacheLogW}|${cacheLogH}`;
+
+    if (!kbCacheCanvas || kbCacheKey !== nextKey) {
+      if (!kbCacheCanvas) kbCacheCanvas = document.createElement("canvas");
+      kbCacheCanvas.width = Math.round(cacheLogW * cacheScale);
+      kbCacheCanvas.height = Math.round(cacheLogH * cacheScale);
+      const cg = kbCacheCanvas.getContext("2d");
+      if (cg) {
+        cg.clearRect(0, 0, kbCacheCanvas.width, kbCacheCanvas.height);
+        cg.save();
+        cg.scale(cacheScale, cacheScale);
+        cg.translate(cacheLogW * 0.5, cacheLogH * 0.5);
+
+        // 立体底托阴影
+        cg.save();
+        cg.fillStyle = "rgba(18, 20, 26, 0.34)";
+        trapezoidPath(cg, topHalfW, botHalfW, -halfH + 4.5, halfH + 7.2, 6.5);
+        cg.fill();
+        cg.restore();
+
+        // 铝制机壳底边 + 主框
+        cg.fillStyle = "#191a1e";
+        trapezoidPath(cg, topHalfW, botHalfW, -halfH + 2.8, halfH + 4.8, 6.5);
+        cg.fill();
+
+        cg.fillStyle = "#24262c";
+        cg.strokeStyle = "#3a3d46";
+        cg.lineWidth = 1.2;
+        trapezoidPath(cg, topHalfW, botHalfW, -halfH, halfH, 6.5);
+        cg.fill();
+        cg.stroke();
+
+        // 浅灰定位内衬板
+        cg.fillStyle = "#d4d6d1";
+        trapezoidPath(cg, topHalfW - 5, botHalfW - 5, -halfH + 4, halfH - 4, 3.5);
+        cg.fill();
+
+        for (const key of KEYBOARD_65_KEYS) {
+          drawSingleKeycap(cg, key, 0, "#f497b6");
+        }
+        cg.restore();
+        kbCacheKey = nextKey;
+      }
+    }
+    return { cacheLogW, cacheLogH };
+  }
+
+  function drawKeyboard(scaleHint, accentColor) {
+    const { cacheLogW, cacheLogH } = ensureKeyboardCache(scaleHint);
+    ctx.save();
+    ctx.translate(KB_CENTER_X, KB_CENTER_Y + kbBounce * 1.4);
+    ctx.rotate(KB_TILT_RAD);
+
+    if (kbCacheCanvas) {
+      ctx.drawImage(kbCacheCanvas, -cacheLogW * 0.5, -cacheLogH * 0.5, cacheLogW, cacheLogH);
+    }
+    for (let i = 0; i < KEYBOARD_65_KEYS.length; i++) {
+      if (keyPress[i] > 0.02) {
+        drawSingleKeycap(ctx, KEYBOARD_65_KEYS[i], keyPress[i], accentColor);
+      }
+    }
+    ctx.restore();
+  }
+
+  function drawMiniMouse(accentColor) {
+    const mx = MOUSE_BASE_X + mouseOx;
+    const my = MOUSE_BASE_Y + mouseOy;
+    const rx = 18.5;
+    const ry = 23.0;
+    const lPress = mouseLeftPress;
+    const rPress = mouseRightPress;
+    const mPress = mouseMiddlePress;
+
+    ctx.save();
+    ctx.translate(mx, my);
+    ctx.rotate(-0.06);
+
+    // 底部柔和 3D 底座阴影
+    ctx.fillStyle = "rgba(20, 22, 28, 0.24)";
+    ctx.beginPath();
+    ctx.ellipse(0, 4.4, rx, ry, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = "#c8cac4";
+    ctx.beginPath();
+    ctx.ellipse(0, 1.8, rx, ry, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    const palmGrad = ctx.createLinearGradient(0, -ry, 0, 2);
+    palmGrad.addColorStop(0.0, "#ecece7");
+    palmGrad.addColorStop(1.0, "#f5f5f1");
+    ctx.fillStyle = palmGrad;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 裁剪内部绘左右独立按键板（面向猫咪：掌托在上方靠近猫，L=+X 内侧，R=-X 外侧）
+    ctx.save();
+    ctx.beginPath();
+    ctx.ellipse(0, 0, rx - 0.5, ry - 0.5, 0, 0, Math.PI * 2);
+    ctx.clip();
+
+    // 左键板 (+X)
+    ctx.beginPath();
+    ctx.moveTo(0, 0.5);
+    ctx.quadraticCurveTo(rx * 0.52, 0.4, rx + 2, -0.8);
+    ctx.lineTo(rx + 2, ry + 2);
+    ctx.lineTo(0, ry + 2);
+    ctx.closePath();
+    ctx.fillStyle = lPress > 0.08 ? accentColor : "#fafaf7";
+    ctx.fill();
+
+    // 右键板 (-X)
+    ctx.beginPath();
+    ctx.moveTo(-rx - 2, -0.8);
+    ctx.quadraticCurveTo(-rx * 0.52, 0.4, 0, 0.5);
+    ctx.lineTo(0, ry + 2);
+    ctx.lineTo(-rx - 2, ry + 2);
+    ctx.closePath();
+    ctx.fillStyle = rPress > 0.08 ? "#fb7185" : "#fafaf7";
+    ctx.fill();
+
+    // 掌托接缝与左右分界线
+    ctx.strokeStyle = "rgba(42, 45, 52, 0.56)";
+    ctx.lineWidth = 1.25;
+    ctx.beginPath();
+    ctx.moveTo(-rx - 2, -0.8);
+    ctx.quadraticCurveTo(0, 1.8, rx + 2, -0.8);
+    ctx.stroke();
+
+    ctx.strokeStyle = "rgba(42, 45, 52, 0.66)";
+    ctx.lineWidth = 1.3;
+    ctx.beginPath();
+    ctx.moveTo(0, 0.6);
+    ctx.lineTo(0, ry + 1);
+    ctx.stroke();
+
+    // 滚轮槽与中键滚轮
+    ctx.fillStyle = "#2d2f36";
+    roundRectPath(ctx, -2.5, 4.2, 5.0, 9.4, 2.5);
+    ctx.fill();
+
+    ctx.fillStyle = mPress > 0.12 ? "#fbbf24" : "#6b6f78";
+    roundRectPath(ctx, -1.7, 5.0 + mPress * 0.8, 3.4, 7.6, 1.7);
+    ctx.fill();
+
+    ctx.font = '800 7.4px "Segoe UI", system-ui, sans-serif';
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = lPress > 0.12 ? "#14161a" : "rgba(72, 76, 86, 0.56)";
+    ctx.fillText("L", 7.4, 14.0 + lPress * 0.9);
+    ctx.fillStyle = rPress > 0.12 ? "#ffffff" : "rgba(72, 76, 86, 0.56)";
+    ctx.fillText("R", -7.4, 14.0 + rPress * 0.9);
+
+    ctx.restore();
+
+    ctx.strokeStyle = "#2b2d34";
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  function drawRigDynamicPaw(tx, ty, shoulder, impact, activeAlpha, isLeft, breath) {
     if (activeAlpha <= 0.02 || !pawsMeta) return;
     const sx = shoulder.x;
     const sy = shoulder.y - breath * 1.1;
-    const tx = paw.x;
-    const ty = paw.y;
     const dx = tx - sx;
     const dy = ty - sy;
     const dist = Math.hypot(dx, dy);
     if (dist < 10) return;
 
     const ang = Math.atan2(dy, dx);
-    const bend = Math.min(34, dist * 0.14) * (isLeft ? -1 : 1);
+    const bend = Math.min(36, dist * 0.14) * (isLeft ? -1 : 1);
     const nx = -Math.sin(ang);
     const ny = Math.cos(ang);
     const mx = (sx + tx) * 0.5 + nx * bend * 0.55;
     const my = (sy + ty) * 0.5 + ny * bend * 0.55;
 
-    const rStart = 30;
-    const rMid = 26;
-    const rEnd = 32 * (1 + paw.impact * 0.13);
+    const rStart = 31;
+    const rMid = 27;
+    const rEnd = 33 * (1 + impact * 0.13);
     const ux = Math.cos(ang);
     const uy = Math.sin(ang);
 
@@ -365,7 +877,6 @@ export function createPetRigEngine({ canvasEl, convertFileSrc }) {
     ctx.quadraticCurveTo(mRx, mRy, sRx, sRy);
     ctx.stroke();
 
-    // 爪尖小肉垫指缝短线
     ctx.lineWidth = 5.5;
     for (const side of [-0.38, 0.38]) {
       const fx = tx + nx * (rEnd * side) + ux * (rEnd * 0.45);
@@ -419,7 +930,7 @@ export function createPetRigEngine({ canvasEl, convertFileSrc }) {
     lastFrameMs = now;
     elapsed += dt;
 
-    // 1. 视线、歪头、摸头与打盹状态平滑插值
+    // 1. 视线、歪头、摸头与打盹平滑插值
     const idleSecs = (now - lastActivityAt) / 1000;
     const targetSleep = !isHovering && !isDragging && idleSecs > 75 ? 1 : 0;
     sleepAmount += (targetSleep - sleepAmount) * Math.min(1, dt * (targetSleep > 0 ? 0.8 : 6.0));
@@ -428,7 +939,6 @@ export function createPetRigEngine({ canvasEl, convertFileSrc }) {
       petEnergy = Math.max(0, petEnergy - dt * 0.58);
       targetHeadTilt *= Math.pow(0.08, dt);
     } else {
-      // 悬停即维持轻微笑意，轻抚头部会进一步升温到开心弯弯眼
       petEnergy = Math.max(0.22, petEnergy - dt * 0.14);
     }
 
@@ -444,7 +954,7 @@ export function createPetRigEngine({ canvasEl, convertFileSrc }) {
     const dragTilt = isDragging ? Math.sin(elapsed * 8.5) * 0.11 : 0;
     headTilt += (targetHeadTilt + dragTilt - headTilt) * Math.min(1, dt * 8.5);
 
-    // 2. 自然眨眼
+    // 2. 自然眨眼与猫耳微抖
     if (!isBlinking && now >= nextBlinkAt && sleepAmount < 0.4 && squintAmount < 0.35) {
       isBlinking = true;
       blinkProgress = 0;
@@ -458,7 +968,6 @@ export function createPetRigEngine({ canvasEl, convertFileSrc }) {
       }
     }
 
-    // 3. 偶发可爱猫耳抖动
     if (now >= nextEarTwitchAt && sleepAmount < 0.4) {
       if (Math.random() > 0.5) earTwitchL = 0.85;
       else earTwitchR = 0.85;
@@ -467,16 +976,43 @@ export function createPetRigEngine({ canvasEl, convertFileSrc }) {
     earTwitchL = Math.max(0, earTwitchL - dt * 3.2);
     earTwitchR = Math.max(0, earTwitchR - dt * 3.2);
 
-    // 4. 打字/点击小猫爪平滑收放
-    for (const paw of [leftPaw, rightPaw]) {
-      const wantActive = showPaws && now - paw.lastAt < 280 ? 1 : 0;
-      paw.active += (wantActive - paw.active) * Math.min(1, dt * (wantActive ? 22 : 9));
-      paw.impact = Math.max(0, paw.impact - dt * 7.5);
-      paw.x += (paw.tx - paw.x) * Math.min(1, dt * 26);
-      paw.y += (paw.ty - paw.y) * Math.min(1, dt * 26);
+    // 3. 键盘键帽按压回弹 + 鼠标平滑滑动与按键反馈
+    kbBounce = Math.max(0, kbBounce - dt * 6.5);
+    for (let i = 0; i < keyPress.length; i++) {
+      if (keyHeld[i]) {
+        keyPress[i] = Math.min(1.0, keyPress[i] + dt * 22);
+      } else if (keyPress[i] > 0) {
+        keyPress[i] = Math.max(0, keyPress[i] - dt * 9.5);
+      }
     }
+    mouseOx += (mouseTargetOx - mouseOx) * Math.min(1, dt * 12);
+    mouseOy += (mouseTargetOy - mouseOy) * Math.min(1, dt * 12);
+    mouseLeftPress += ((mouseLeftDown ? 1 : 0) - mouseLeftPress) * Math.min(1, dt * 22);
+    mouseRightPress += ((mouseRightDown ? 1 : 0) - mouseRightPress) * Math.min(1, dt * 22);
+    mouseMiddlePress += ((mouseMiddleDown ? 1 : 0) - mouseMiddlePress) * Math.min(1, dt * 22);
 
-    // 5. 粒子更新（爱心 & 打盹 Zzz）
+    // 4. 左右小猫爪目标更新（左爪实时追踪鼠标或左手键，右爪追踪右手键）
+    if (showDesk && leftPaw.mode === "mouse") {
+      leftPaw.tx = MOUSE_BASE_X + mouseOx + (mouseLeftDown ? 5.5 : mouseRightDown ? -5.5 : 1.5);
+      leftPaw.ty = MOUSE_BASE_Y + mouseOy + 2 + (mouseLeftDown || mouseRightDown ? 3.5 : 0);
+    }
+    const leftHoldWindow = leftPaw.mode === "mouse" ? 1400 : 320;
+    const wantLeftActive =
+      showPaws && !isDragging && (now - leftPaw.lastAt < leftHoldWindow || mouseLeftDown || mouseRightDown)
+        ? 1
+        : 0;
+    leftPaw.active += (wantLeftActive - leftPaw.active) * Math.min(1, dt * (wantLeftActive ? 22 : 8));
+    leftPaw.impact = Math.max(0, leftPaw.impact - dt * 7.5);
+    leftPaw.x += (leftPaw.tx - leftPaw.x) * Math.min(1, dt * 28);
+    leftPaw.y += (leftPaw.ty - leftPaw.y) * Math.min(1, dt * 28);
+
+    const wantRightActive = showPaws && !isDragging && now - rightPaw.lastAt < 320 ? 1 : 0;
+    rightPaw.active += (wantRightActive - rightPaw.active) * Math.min(1, dt * (wantRightActive ? 22 : 8));
+    rightPaw.impact = Math.max(0, rightPaw.impact - dt * 7.5);
+    rightPaw.x += (rightPaw.tx - rightPaw.x) * Math.min(1, dt * 28);
+    rightPaw.y += (rightPaw.ty - rightPaw.y) * Math.min(1, dt * 28);
+
+    // 5. 粒子更新
     for (let i = hearts.length - 1; i >= 0; i--) {
       const p = hearts[i];
       p.x += p.vx * dt;
@@ -500,7 +1036,7 @@ export function createPetRigEngine({ canvasEl, convertFileSrc }) {
       if (z.life <= 0) zzzParticles.splice(i, 1);
     }
 
-    // 6. 渲染分层骨骼到纯透明 Canvas（四边预留充足留白，杜绝任何矩形裁切感）
+    // 6. 开始渲染到纯透明 Canvas
     const dims = resizeCanvasIfNeeded();
     if (!dims) {
       rafId = requestAnimationFrame(tick);
@@ -523,14 +1059,6 @@ export function createPetRigEngine({ canvasEl, convertFileSrc }) {
     const isSleepEyes = sleep > 0.45;
     const eyeOpenScale = isHappyEyes || isSleepEyes ? 0 : Math.max(0, 1 - blinkVal * 1.15);
     const drawVectorClosedEyes = (eyeOpenScale < 0.18 || isHappyEyes || isSleepEyes) && eyesMeta !== null;
-
-    // 计算缩放，留出约 14% 四周透明呼吸与动画余量（绝不贴边裁切）
-    const padRatio = 0.84;
-    const k = Math.min((cssW * padRatio) / bounds.w, (cssH * padRatio) / bounds.h);
-    const targetW = bounds.w * k;
-    const targetH = bounds.h * k;
-    const centerX = cssW * 0.5;
-    const baseY = cssH * 0.5 + targetH * 0.48;
 
     const squashY = 1 - hit * 0.042 - sleep * 0.032 + (isDragging ? 0.025 : 0);
     const squashX = 1 + hit * 0.028 + sleep * 0.018 - (isDragging ? 0.018 : 0);
@@ -568,6 +1096,55 @@ export function createPetRigEngine({ canvasEl, convertFileSrc }) {
       headAngle * 0.65 +
       faceTurnX * 0.06;
 
+    ctx.save();
+
+    let k;
+    let targetW;
+    let targetH;
+    let centerX;
+    let baseY;
+
+    if (showDesk) {
+      // 完整 KuroCat 420x408 舞台视口：先绘桌面小白鼠与 65% 机械键盘，再将 15 层骨骼猫稳稳叠放其后
+      const uniformScale = Math.min((cssW * 0.94) / STAGE_W, (cssH * 0.94) / STAGE_H);
+      const offsetX = (cssW - STAGE_W * uniformScale) * 0.5;
+      const offsetY = (cssH - STAGE_H * uniformScale) * 0.5;
+      ctx.translate(offsetX, offsetY);
+      ctx.scale(uniformScale, uniformScale);
+
+      const accent = getAccentColor();
+      // Layer 1：桌面小白鼠与 65% 立体机械键盘（拖动悬空时自然略淡化收起，放下即现）
+      ctx.save();
+      if (isDragging) {
+        ctx.globalAlpha = 0.25;
+      }
+      drawMiniMouse(accent);
+      drawKeyboard(uniformScale * (window.devicePixelRatio || 1), accent);
+      ctx.restore();
+
+      k = CAT_HEIGHT / bounds.h;
+      targetW = bounds.w * k;
+      targetH = CAT_HEIGHT;
+      centerX = CAT_CENTER_X;
+      baseY = CAT_BASE_Y;
+    } else {
+      const padRatio = 0.84;
+      k = Math.min((cssW * padRatio) / bounds.w, (cssH * padRatio) / bounds.h);
+      targetW = bounds.w * k;
+      targetH = bounds.h * k;
+      centerX = cssW * 0.5;
+      baseY = cssH * 0.5 + targetH * 0.48;
+    }
+
+    // 舞台坐标 -> rig 1024 坐标转换，使小猫爪精确落到对应按键与小白鼠上方
+    const toRigX = (sx) => (sx - centerX) / (k * squashX) + bounds.x + bounds.w * 0.5;
+    const toRigY = (sy) => (sy - baseY) / (k * squashY) + bounds.y + bounds.h - bodyShiftY;
+    const leftRigTx = showDesk ? toRigX(leftPaw.x) : leftPaw.x;
+    const leftRigTy = showDesk ? toRigY(leftPaw.y) : leftPaw.y;
+    const rightRigTx = showDesk ? toRigX(rightPaw.x) : rightPaw.x;
+    const rightRigTy = showDesk ? toRigY(rightPaw.y) : rightPaw.y;
+
+    // Layer 2：15 层骨骼猫咪与从蝴蝶结下方伸出的小猫爪
     ctx.save();
     ctx.translate(centerX, baseY);
     ctx.scale(squashX, squashY);
@@ -622,8 +1199,8 @@ export function createPetRigEngine({ canvasEl, convertFileSrc }) {
       } else if (role === "bowtie") {
         if (!dynamicPawsDrawn && showPaws && pawsMeta) {
           dynamicPawsDrawn = true;
-          drawRigDynamicPaw(leftPaw, pawsMeta.leftShoulder, leftPaw.active, true, breath);
-          drawRigDynamicPaw(rightPaw, pawsMeta.rightShoulder, rightPaw.active, false, breath);
+          drawRigDynamicPaw(leftRigTx, leftRigTy, pawsMeta.leftShoulder, leftPaw.impact, leftPaw.active, true, breath);
+          drawRigDynamicPaw(rightRigTx, rightRigTy, pawsMeta.rightShoulder, rightPaw.impact, rightPaw.active, false, breath);
         }
         const bowPop = 1 + hit * 0.045 + breath * 0.014;
         const bowY = -breath * 2.0 + hit * 3.0;
@@ -662,7 +1239,12 @@ export function createPetRigEngine({ canvasEl, convertFileSrc }) {
       ctx.restore();
     }
 
-    // 矢量弯弯笑眼 / 自然眨眼 / 打盹弯月眼
+    // 兜底：若某个骨骼皮肤没有 bowtie 图层，仍在身体之后补画动态猫爪
+    if (!dynamicPawsDrawn && showPaws && pawsMeta) {
+      drawRigDynamicPaw(leftRigTx, leftRigTy, pawsMeta.leftShoulder, leftPaw.impact, leftPaw.active, true, breath);
+      drawRigDynamicPaw(rightRigTx, rightRigTy, pawsMeta.rightShoulder, rightPaw.impact, rightPaw.active, false, breath);
+    }
+
     if (drawVectorClosedEyes && eyesMeta) {
       ctx.save();
       ctx.translate(hp.x + headShiftX, hp.y + headShiftY);
@@ -690,12 +1272,10 @@ export function createPetRigEngine({ canvasEl, convertFileSrc }) {
       ctx.restore();
     }
 
-    // 摸头飘浮小爱心（绘制在画布内部，绝无矩形截断）
     for (const p of hearts) {
       drawHeartShape(p.x, p.y, p.size, p.color, Math.min(1, p.life * 1.4));
     }
 
-    // 打盹轻柔 Zzz
     if (zzzParticles.length > 0) {
       ctx.save();
       ctx.font = "bold 46px 'Segoe UI', sans-serif";
@@ -711,7 +1291,8 @@ export function createPetRigEngine({ canvasEl, convertFileSrc }) {
       ctx.restore();
     }
 
-    ctx.restore();
+    ctx.restore(); // end rig space
+    ctx.restore(); // end viewport space
     rafId = requestAnimationFrame(tick);
   }
 
@@ -729,8 +1310,11 @@ export function createPetRigEngine({ canvasEl, convertFileSrc }) {
       totalLayers: layers.length,
       loadedLayers: layers.filter((l) => l.img.complete && l.img.naturalWidth > 0).length,
       isRunning: rafId !== null,
+      hasDesk: showDesk,
       petEnergy,
       lastTapAt,
+      leftPawActive: leftPaw.active,
+      rightPawActive: rightPaw.active,
     }),
   };
 }

@@ -84,7 +84,7 @@ export function createSkinMediaController({
       petSpriteEl.removeAttribute("src");
       petRigCanvasEl.hidden = false;
       petDockEl.hidden = false;
-      petRigEngine.loadRig(assets.pet_rig);
+      petRigEngine.loadRig(assets.pet_rig, layout);
       syncPetRigVisibility();
       return;
     }

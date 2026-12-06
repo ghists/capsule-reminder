@@ -29,7 +29,7 @@ Capsule Reminder 是一款面向 Windows 10/11 的超轻量级悬浮胶囊定时
   - 可选 Bark / 飞书 / 钉钉 / 企业微信 / 通用 JSON Webhook，支持「仅离座超过 60 秒时转发手机」与失败 2 秒退避重试。
 - **可选外挂桌宠与主题皮肤系统（主程序零膨胀）**：
   - 默认保持 8px 极简暗夜贴边条，不打包任何图片/音频素材到主程序内。
-  - 支持在 **「设置 → 皮肤管理」** 一键导入本地 `.zip` 皮肤包或粘贴 GitHub 链接直接下载安装；支持单图精灵与兼容 `KuroCat` `layers.json` 的 **15 层分层骨骼活体桌宠**（眼神跟随全局鼠标、自然眨眼、摸头弯弯笑眼+腮红+飘爱心、尾巴/呆毛/耳坠物理摆动、打字/点击小猫爪联动、桌面自由拖放与靠边自动吸附，零方形发光）。
+  - 支持在 **「设置 → 皮肤管理」** 一键导入本地 `.zip` 皮肤包或粘贴 GitHub 链接直接下载安装；支持单图精灵与兼容 `KuroCat` `layers.json` 的 **15 层分层骨骼活体桌宠**（内置立体 65% 机械键盘与小白鼠、按键按压亮灯、鼠标滑动与左右键反馈、眼神跟随全局鼠标、自然眨眼、摸头弯弯笑眼+腮红+飘爱心、尾巴/呆毛/耳坠物理摆动、左右小猫爪精准拍键/握鼠标、桌面自由拖放与靠边自动吸附，零方形发光）。
   - 官方示例桌宠皮肤包与空白 DIY 模板托管于独立仓库：[ghists/capsule-reminder-skins](https://github.com/ghists/capsule-reminder-skins)。
 
 ---
@@ -37,8 +37,8 @@ Capsule Reminder 是一款面向 Windows 10/11 的超轻量级悬浮胶囊定时
 ## 下载、安装与首次启动说明
 
 ### 1. 获取方式
-- **安装版（推荐）**：下载并运行 `Capsule Reminder_1.2.0_x64-setup.exe`（简体中文安装向导）。
-- **免安装便携版**：下载 `Capsule-Reminder-v1.2.0-windows-x64-portable.zip`，解压整个文件夹后双击 `Capsule Reminder.exe`。
+- **安装版（推荐）**：下载并运行 `Capsule Reminder_1.2.1_x64-setup.exe`（简体中文安装向导）。
+- **免安装便携版**：下载 `Capsule-Reminder-v1.2.1-windows-x64-portable.zip`，解压整个文件夹后双击 `Capsule Reminder.exe`。
 
 > **关于 Windows Defender SmartScreen 首次拦截提示**
 > 本项目为个人开源发布、暂未购买商业 EV 代码签名证书，首次运行安装包或可执行文件时，Windows 可能弹出「Windows 已保护你的电脑」蓝色提示窗。请点击 **「更多信息」→「仍要运行」** 即可正常安装或启动。
