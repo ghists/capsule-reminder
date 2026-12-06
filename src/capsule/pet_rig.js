@@ -128,7 +128,7 @@ function deskWidthScale(localY) {
   return 0.94 + ((localY + KB_HEIGHT * 0.5) / KB_HEIGHT) * 0.09;
 }
 
-export function createPetRigEngine({ canvasEl, convertFileSrc }) {
+export function createPetRigEngine({ canvasEl, convertFileSrc, onAutoPeekChange = null }) {
   const ctx = canvasEl ? canvasEl.getContext("2d") : null;
 
   let rig = null;
@@ -170,8 +170,20 @@ export function createPetRigEngine({ canvasEl, convertFileSrc }) {
   let squintAmount = 0;
   let sleepAmount = 0;
   let lastActivityAt = performance.now();
+  let lastKeyTapAt = performance.now();
+  let lastPetMoveAt = 0;
   let lastTapAt = 0;
   let lastHeartAt = 0;
+
+  // KuroCat 风格贴边躲猫猫状态（手动拖入边框 + 长时间不打字自动缩进边框）
+  let manualPeekEdge = "none"; // "none" | "left" | "right"
+  let peekPreviewEdge = "none"; // 拖动推进边框实时预览
+  let autoPeekActive = false;
+  let autoPeekSecs = 30;
+  let dockEdge = "right";
+  let peekVisualEdge = "right";
+  let peekAmount = 0;
+  let peekHover = 0;
 
   // 65% 键盘按压状态与小白鼠联动状态
   const keyPress = new Float32Array(KEYBOARD_65_KEYS.length);
@@ -302,6 +314,18 @@ export function createPetRigEngine({ canvasEl, convertFileSrc }) {
     if (typeof layoutOpts?.showKeyBubbles === "boolean") {
       showKeyBubbles = layoutOpts.showKeyBubbles;
     }
+    if (typeof layoutOpts?.autoPeekSecs === "number" && Number.isFinite(layoutOpts.autoPeekSecs)) {
+      autoPeekSecs = Math.max(0, Math.min(600, Math.round(layoutOpts.autoPeekSecs)));
+    }
+    if (layoutOpts?.dockEdge === "left" || layoutOpts?.dockEdge === "right") {
+      dockEdge = layoutOpts.dockEdge;
+    }
+    if (layoutOpts?.manualPeekEdge === "left" || layoutOpts?.manualPeekEdge === "right") {
+      manualPeekEdge = layoutOpts.manualPeekEdge;
+      peekVisualEdge = manualPeekEdge;
+    } else if (layoutOpts?.manualPeekEdge === "none") {
+      manualPeekEdge = "none";
+    }
     pawsMeta = rigData.paws
       ? {
           leftShoulder: rigData.paws.leftShoulder,
@@ -390,6 +414,10 @@ export function createPetRigEngine({ canvasEl, convertFileSrc }) {
     }
 
     lastActivityAt = performance.now();
+    lastKeyTapAt = lastActivityAt;
+    autoPeekActive = false;
+    peekPreviewEdge = "none";
+    peekAmount = manualPeekEdge !== "none" ? 1 : 0;
     if (visible) ensureRunning();
     return layers.length > 0;
   }
@@ -436,20 +464,56 @@ export function createPetRigEngine({ canvasEl, convertFileSrc }) {
   function setVisible(nextVisible) {
     visible = Boolean(nextVisible);
     if (visible && layers.length > 0) {
-      lastActivityAt = performance.now();
+      const now = performance.now();
+      lastActivityAt = now;
+      lastKeyTapAt = now;
       ensureRunning();
     } else {
+      isHovering = false;
+      isDragging = false;
+      petEnergy = 0;
+      squintAmount = 0;
+      if (autoPeekActive) {
+        autoPeekActive = false;
+        peekAmount = manualPeekEdge !== "none" ? 1 : 0;
+      }
       stop();
+    }
+  }
+
+  function exitAutoPeekIfNeeded() {
+    if (!autoPeekActive) return;
+    autoPeekActive = false;
+    earTwitchL = Math.max(earTwitchL, 0.72);
+    earTwitchR = Math.max(earTwitchR, 0.72);
+    if (typeof onAutoPeekChange === "function") {
+      Promise.resolve(onAutoPeekChange(false)).catch(() => {});
     }
   }
 
   function setDragging(dragging) {
     isDragging = Boolean(dragging);
     if (isDragging) {
-      lastActivityAt = performance.now();
+      const now = performance.now();
+      lastActivityAt = now;
+      lastKeyTapAt = now;
+      exitAutoPeekIfNeeded();
       sleepAmount = 0;
       earTwitchL = Math.max(earTwitchL, 0.7);
       earTwitchR = Math.max(earTwitchR, 0.7);
+    }
+  }
+
+  function setPeekPreview(edge) {
+    const next = edge === "left" || edge === "right" ? edge : "none";
+    if (next !== peekPreviewEdge) {
+      peekPreviewEdge = next;
+      if (next !== "none") {
+        peekVisualEdge = next;
+        earTwitchL = Math.max(earTwitchL, 0.75);
+        earTwitchR = Math.max(earTwitchR, 0.75);
+      }
+      lastActivityAt = performance.now();
     }
   }
 
@@ -483,6 +547,9 @@ export function createPetRigEngine({ canvasEl, convertFileSrc }) {
 
     // 头部抚摸热区（带键鼠时位于上方 60%，纯立绘时上方 68%）
     const headCutoff = showDesk ? 0.62 : 0.68;
+    if (moveDistPx >= 1.5) {
+      lastPetMoveAt = now;
+    }
     if (normY <= headCutoff && moveDistPx >= 1.5) {
       const gain = Math.min(0.16, moveDistPx * 0.011);
       petEnergy = Math.min(1.0, petEnergy + gain);
@@ -515,6 +582,40 @@ export function createPetRigEngine({ canvasEl, convertFileSrc }) {
     if (typeof opts.showDesk === "boolean") {
       showDesk = baseShowDesk && opts.showDesk;
     }
+    if (typeof opts.dockEdge === "string") {
+      dockEdge = opts.dockEdge === "left" ? "left" : "right";
+      if (manualPeekEdge === "none" && peekPreviewEdge === "none" && !autoPeekActive) {
+        peekVisualEdge = dockEdge;
+      }
+    }
+    if (typeof opts.autoPeekSecs === "number" && Number.isFinite(opts.autoPeekSecs)) {
+      autoPeekSecs = Math.max(0, Math.min(600, Math.round(opts.autoPeekSecs)));
+      if (autoPeekSecs === 0) {
+        exitAutoPeekIfNeeded();
+      }
+    }
+    if (typeof opts.manualPeekEdge === "string") {
+      const nextManual =
+        opts.manualPeekEdge === "left" || opts.manualPeekEdge === "right"
+          ? opts.manualPeekEdge
+          : "none";
+      if (nextManual !== manualPeekEdge) {
+        manualPeekEdge = nextManual;
+        peekPreviewEdge = "none";
+        if (nextManual !== "none") {
+          peekVisualEdge = nextManual;
+          autoPeekActive = false;
+          sleepAmount = 0;
+          bubbles.length = 0;
+          mouseBadges.length = 0;
+          earTwitchL = Math.max(earTwitchL, 0.85);
+          earTwitchR = Math.max(earTwitchR, 0.85);
+        } else {
+          lastKeyTapAt = performance.now();
+          exitAutoPeekIfNeeded();
+        }
+      }
+    }
   }
 
   function triggerEmote(emote) {
@@ -527,11 +628,15 @@ export function createPetRigEngine({ canvasEl, convertFileSrc }) {
     } else if (emote === "wake") {
       forceSleepUntil = 0;
       lastActivityAt = now;
+      lastKeyTapAt = now;
+      exitAutoPeekIfNeeded();
       sleepAmount = 0;
       earTwitchL = 0.9;
       earTwitchR = 0.9;
     } else {
       forceSleepUntil = 0;
+      lastKeyTapAt = now;
+      exitAutoPeekIfNeeded();
       triggerHappyBurst(0.95);
     }
   }
@@ -717,25 +822,26 @@ export function createPetRigEngine({ canvasEl, convertFileSrc }) {
     mouseMiddleDown = Boolean(pulse.mouse_middle);
 
     const accent = getAccentColor();
+    const canSpawnMouseBadge = peekAmount < 0.35 && manualPeekEdge === "none";
     const mouseTaps = Array.isArray(pulse.mouse_taps) ? pulse.mouse_taps : null;
     if (mouseTaps && mouseTaps.length > 0) {
       for (const btn of mouseTaps) {
         if (btn === "LMB") {
-          spawnMouseBadge("LMB", accent, now);
+          if (canSpawnMouseBadge) spawnMouseBadge("LMB", accent, now);
           mouseLeftPress = Math.max(mouseLeftPress, 0.95);
         } else if (btn === "RMB") {
-          spawnMouseBadge("RMB", "#fb7185", now);
+          if (canSpawnMouseBadge) spawnMouseBadge("RMB", "#fb7185", now);
           mouseRightPress = Math.max(mouseRightPress, 0.95);
         } else if (btn === "MMB") {
-          spawnMouseBadge("MMB", "#fbbf24", now);
+          if (canSpawnMouseBadge) spawnMouseBadge("MMB", "#fbbf24", now);
           mouseMiddlePress = Math.max(mouseMiddlePress, 0.95);
         } else if (btn === "MB4") {
-          spawnMouseBadge("MB4", "#60a5fa", now);
+          if (canSpawnMouseBadge) spawnMouseBadge("MB4", "#60a5fa", now);
         } else if (btn === "MB5") {
-          spawnMouseBadge("MB5", "#a78bfa", now);
+          if (canSpawnMouseBadge) spawnMouseBadge("MB5", "#a78bfa", now);
         }
       }
-    } else {
+    } else if (canSpawnMouseBadge) {
       if (mouseLeftDown && !prevL) spawnMouseBadge("LMB", accent, now);
       if (mouseRightDown && !prevR) spawnMouseBadge("RMB", "#fb7185", now);
       if (mouseMiddleDown && !prevM) spawnMouseBadge("MMB", "#fbbf24", now);
@@ -767,12 +873,24 @@ export function createPetRigEngine({ canvasEl, convertFileSrc }) {
 
     const tappedSlots = Array.isArray(pulse.tapped_slots) ? pulse.tapped_slots : [];
     const tappedLabels = Array.isArray(pulse.tapped_labels) ? pulse.tapped_labels : null;
-    for (let i = 0; i < tappedSlots.length; i++) {
-      const s = tappedSlots[i];
-      const overrideLabel = tappedLabels && i < tappedLabels.length ? tappedLabels[i] : null;
-      spawnKeyBubble(s, now, overrideLabel);
-    }
     const hadKeyTap = tappedSlots.length > 0 || Boolean(pulse.left_tap || pulse.right_tap);
+    if (hadKeyTap) {
+      lastKeyTapAt = now;
+      // 闲置自动缩边时，一旦重新打字立即弹回桌面敲键盘；若是用户手动拖入边框藏匿，仅轻抖耳朵不打扰
+      if (autoPeekActive) {
+        exitAutoPeekIfNeeded();
+      } else if (manualPeekEdge !== "none") {
+        earTwitchL = Math.max(earTwitchL, 0.52);
+        earTwitchR = Math.max(earTwitchR, 0.52);
+      }
+    }
+    if (peekAmount < 0.35 && manualPeekEdge === "none") {
+      for (let i = 0; i < tappedSlots.length; i++) {
+        const s = tappedSlots[i];
+        const overrideLabel = tappedLabels && i < tappedLabels.length ? tappedLabels[i] : null;
+        spawnKeyBubble(s, now, overrideLabel);
+      }
+    }
     if (hadKeyTap || pulse.mouse_tap) {
       forceSleepUntil = 0;
       lastActivityAt = now;
@@ -1168,6 +1286,55 @@ export function createPetRigEngine({ canvasEl, convertFileSrc }) {
     ctx.restore();
   }
 
+  // KuroCat 风格扒边框双小爪：侧身躲在左/右屏幕边框时，两只带肉垫的小猫爪牢牢扒住屏幕垂直边缘
+  function drawEdgePeekPaws(edgeX, midY, isLeft, peekP, breath) {
+    const alpha = Math.max(0, Math.min(1, (peekP - 0.25) / 0.55));
+    if (alpha <= 0.01) return;
+    const fill = pawsMeta?.fill || "#fdf6ee";
+    const outline = pawsMeta?.outline || "#543f46";
+    const padColor = pawsMeta?.pad || "#f9b2c4";
+    const dir = isLeft ? 1 : -1;
+    const offsets = [-54, 46];
+
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    for (let i = 0; i < offsets.length; i++) {
+      const py = midY + offsets[i] + (i === 0 ? -breath * 1.6 : breath * 1.6);
+      const px = edgeX + dir * (13 + peekHover * 5);
+      ctx.save();
+      ctx.translate(px, py);
+      ctx.rotate(dir * (i === 0 ? -0.14 : 0.14));
+
+      // 柔软肉球爪轮廓
+      ctx.fillStyle = fill;
+      ctx.strokeStyle = outline;
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 16, 11.5, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      // 粉嫩小肉垫
+      ctx.fillStyle = padColor;
+      ctx.beginPath();
+      ctx.ellipse(dir * 3.5, 0.5, 5.2, 4.2, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // 小爪趾缝
+      ctx.strokeStyle = outline;
+      ctx.lineWidth = 1.8;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(dir * 10, -4.2);
+      ctx.lineTo(dir * 14.5, -5.2);
+      ctx.moveTo(dir * 10, 4.2);
+      ctx.lineTo(dir * 14.5, 5.2);
+      ctx.stroke();
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
   function drawHeartShape(cx, cy, size, color, alpha) {
     ctx.save();
     ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
@@ -1207,10 +1374,41 @@ export function createPetRigEngine({ canvasEl, convertFileSrc }) {
     rafId = null;
     if (!visible || !layers.length || !ctx || !canvasEl) return;
 
+    // 闲置不打字自动缩进边框检测（参考 KuroCat；仅在正在主动摸头/移鼠交互时暂缓，静止停在窗口上的光标不会永久阻挡）
+    const activePettingHoldMs = Math.min(2500, Math.max(400, autoPeekSecs * 800));
+    const activelyInteractingWithPet = isHovering && now - lastPetMoveAt < activePettingHoldMs;
+    if (
+      autoPeekSecs > 0 &&
+      manualPeekEdge === "none" &&
+      peekPreviewEdge === "none" &&
+      !isDragging &&
+      !activelyInteractingWithPet &&
+      !autoPeekActive &&
+      now - lastKeyTapAt >= autoPeekSecs * 1000
+    ) {
+      autoPeekActive = true;
+      peekVisualEdge = dockEdge;
+      bubbles.length = 0;
+      mouseBadges.length = 0;
+      if (typeof onAutoPeekChange === "function") {
+        Promise.resolve(onAutoPeekChange(true))
+          .then((resolvedEdge) => {
+            if (autoPeekActive && (resolvedEdge === "left" || resolvedEdge === "right")) {
+              peekVisualEdge = resolvedEdge;
+            }
+          })
+          .catch(() => {});
+      }
+    }
+
+    const wantPeek = peekPreviewEdge !== "none" || manualPeekEdge !== "none" || autoPeekActive ? 1 : 0;
+    const peekAnimating = Math.abs(wantPeek - peekAmount) > 0.004 || Math.abs((isHovering && wantPeek ? 1 : 0) - peekHover) > 0.01;
+
     // 自适应帧率节流：活跃互动满 60 FPS，静置呼吸降为 24 FPS，打盹态降为 12 FPS，显著降低 GPU/渲染进程内存与功耗
     const isInteractive =
       isHovering ||
       isDragging ||
+      peekAnimating ||
       now - lastActivityAt < 2400 ||
       bubbles.length > 0 ||
       mouseBadges.length > 0 ||
@@ -1233,10 +1431,15 @@ export function createPetRigEngine({ canvasEl, convertFileSrc }) {
     lastFrameMs = now;
     elapsed += dt;
 
+    peekAmount += (wantPeek - peekAmount) * Math.min(1, dt * (wantPeek ? 7.5 : 10.5));
+    const targetPeekHover = wantPeek > 0 && isHovering && !isDragging ? 1 : 0;
+    peekHover += (targetPeekHover - peekHover) * Math.min(1, dt * 11.0);
+
     // 1. 视线、歪头、摸头与打盹平滑插值
     const idleSecs = (now - lastActivityAt) / 1000;
     const forcedSleep = forceSleepUntil > now;
-    const targetSleep = forcedSleep || (!isHovering && !isDragging && idleSecs > 75) ? 1 : 0;
+    const targetSleep =
+      wantPeek > 0 ? 0 : forcedSleep || (!isHovering && !isDragging && idleSecs > 75) ? 1 : 0;
     sleepAmount += (targetSleep - sleepAmount) * Math.min(1, dt * (targetSleep > 0 ? (forcedSleep ? 3.2 : 0.8) : 6.0));
 
     if (!isHovering) {
@@ -1370,6 +1573,11 @@ export function createPetRigEngine({ canvasEl, convertFileSrc }) {
       return;
     }
     const { cssW, cssH } = dims;
+    // 防御极端瞬态窗口变形（如展开/收回切换中），跳过脏尺寸帧避免画面突然拉大再缩小
+    if (cssW < 24 || cssH < 24 || cssH / cssW > 1.55) {
+      rafId = requestAnimationFrame(tick);
+      return;
+    }
     ctx.clearRect(0, 0, cssW, cssH);
 
     const t = elapsed;
@@ -1425,11 +1633,15 @@ export function createPetRigEngine({ canvasEl, convertFileSrc }) {
 
     ctx.save();
 
+    const peekP = Math.max(0, Math.min(1, peekAmount));
     let k;
     let targetW;
     let targetH;
     let centerX;
     let baseY;
+    let stageLeftEdge = 0;
+    let stageRightEdge = cssW;
+    let stageMidY = cssH * 0.5;
 
     if (showDesk) {
       // 完整 KuroCat 420x408 舞台视口：先绘桌面小白鼠与 65% 机械键盘，再将 15 层骨骼猫稳稳叠放其后
@@ -1439,15 +1651,25 @@ export function createPetRigEngine({ canvasEl, convertFileSrc }) {
       ctx.translate(offsetX, offsetY);
       ctx.scale(uniformScale, uniformScale);
 
+      const safeS = Math.max(0.001, uniformScale);
+      stageLeftEdge = -offsetX / safeS;
+      stageRightEdge = (cssW - offsetX) / safeS;
+      stageMidY = (cssH * 0.5 - offsetY) / safeS;
+
       const accent = getAccentColor();
-      // Layer 1：桌面小白鼠与 65% 立体机械键盘（拖动悬空时自然略淡化收起，放下即现）
-      ctx.save();
-      if (isDragging) {
-        ctx.globalAlpha = 0.25;
+      // Layer 1：桌面小白鼠与 65% 立体机械键盘（拖动悬空时略淡化；缩进边框探头时平滑滑下淡出）
+      if (peekP < 0.72) {
+        ctx.save();
+        const dragAlpha = isDragging ? 0.25 : 1;
+        const peekAlpha = Math.max(0, 1 - peekP * 1.45);
+        ctx.globalAlpha = dragAlpha * peekAlpha;
+        if (peekP > 0.01) {
+          ctx.translate(0, peekP * 58);
+        }
+        drawMiniMouse(accent);
+        drawKeyboard(uniformScale * (window.devicePixelRatio || 1), accent);
+        ctx.restore();
       }
-      drawMiniMouse(accent);
-      drawKeyboard(uniformScale * (window.devicePixelRatio || 1), accent);
-      ctx.restore();
 
       k = CAT_HEIGHT / bounds.h;
       targetW = bounds.w * k;
@@ -1461,6 +1683,9 @@ export function createPetRigEngine({ canvasEl, convertFileSrc }) {
       targetH = bounds.h * k;
       centerX = cssW * 0.5;
       baseY = cssH * 0.5 + targetH * 0.48;
+      stageLeftEdge = 0;
+      stageRightEdge = cssW;
+      stageMidY = cssH * 0.5;
     }
 
     // 舞台坐标 -> rig 1024 坐标转换，使小猫爪精确落到对应按键与小白鼠上方
@@ -1470,9 +1695,23 @@ export function createPetRigEngine({ canvasEl, convertFileSrc }) {
     const leftRigTy = showDesk ? toRigY(leftPaw.y) : leftPaw.y;
     const rightRigTx = showDesk ? toRigX(rightPaw.x) : rightPaw.x;
     const rightRigTy = showDesk ? toRigY(rightPaw.y) : rightPaw.y;
+    const pawPeekFade = Math.max(0, 1 - peekP * 2.8);
 
-    // Layer 2：15 层骨骼猫咪与从蝴蝶结下方伸出的小猫爪
+    // Layer 2：15 层骨骼猫咪与从蝴蝶结下方伸出的小猫爪（贴边缩进时平滑旋转 66° 贴墙探头！）
     ctx.save();
+    if (peekP > 0.004) {
+      const pivotX = centerX;
+      const pivotY = baseY - targetH * 0.64;
+      const edgeInset = showDesk ? 58 : Math.min(cssW, cssH) * 0.16;
+      const extraPop = peekHover * (showDesk ? 18 : 12);
+      const isLeft = peekVisualEdge === "left";
+      const goalTx = (isLeft ? stageLeftEdge + edgeInset + extraPop : stageRightEdge - edgeInset - extraPop) - pivotX;
+      const goalTy = (stageMidY - 4) - pivotY;
+      const goalRot = isLeft ? 1.15 : -1.15;
+      ctx.translate(pivotX + goalTx * peekP, pivotY + goalTy * peekP);
+      ctx.rotate(goalRot * peekP);
+      ctx.translate(-pivotX, -pivotY);
+    }
     ctx.translate(centerX, baseY);
     ctx.scale(squashX, squashY);
     ctx.translate(-targetW * 0.5, -targetH);
@@ -1524,10 +1763,10 @@ export function createPetRigEngine({ canvasEl, convertFileSrc }) {
           ctx.restore();
         }
       } else if (role === "bowtie") {
-        if (!dynamicPawsDrawn && showPaws && pawsMeta) {
+        if (!dynamicPawsDrawn && showPaws && pawsMeta && pawPeekFade > 0.02) {
           dynamicPawsDrawn = true;
-          drawRigDynamicPaw(leftRigTx, leftRigTy, pawsMeta.leftShoulder, leftPaw.impact, leftPaw.active, true, breath);
-          drawRigDynamicPaw(rightRigTx, rightRigTy, pawsMeta.rightShoulder, rightPaw.impact, rightPaw.active, false, breath);
+          drawRigDynamicPaw(leftRigTx, leftRigTy, pawsMeta.leftShoulder, leftPaw.impact, leftPaw.active * pawPeekFade, true, breath);
+          drawRigDynamicPaw(rightRigTx, rightRigTy, pawsMeta.rightShoulder, rightPaw.impact, rightPaw.active * pawPeekFade, false, breath);
         }
         const bowPop = 1 + hit * 0.045 + breath * 0.014;
         const bowY = -breath * 2.0 + hit * 3.0;
@@ -1567,9 +1806,9 @@ export function createPetRigEngine({ canvasEl, convertFileSrc }) {
     }
 
     // 兜底：若某个骨骼皮肤没有 bowtie 图层，仍在身体之后补画动态猫爪
-    if (!dynamicPawsDrawn && showPaws && pawsMeta) {
-      drawRigDynamicPaw(leftRigTx, leftRigTy, pawsMeta.leftShoulder, leftPaw.impact, leftPaw.active, true, breath);
-      drawRigDynamicPaw(rightRigTx, rightRigTy, pawsMeta.rightShoulder, rightPaw.impact, rightPaw.active, false, breath);
+    if (!dynamicPawsDrawn && showPaws && pawsMeta && pawPeekFade > 0.02) {
+      drawRigDynamicPaw(leftRigTx, leftRigTy, pawsMeta.leftShoulder, leftPaw.impact, leftPaw.active * pawPeekFade, true, breath);
+      drawRigDynamicPaw(rightRigTx, rightRigTy, pawsMeta.rightShoulder, rightPaw.impact, rightPaw.active * pawPeekFade, false, breath);
     }
 
     if (drawVectorClosedEyes && eyesMeta) {
@@ -1620,8 +1859,15 @@ export function createPetRigEngine({ canvasEl, convertFileSrc }) {
 
     ctx.restore(); // end rig space
 
-    // Layer 3：打字立体键帽气泡与鼠标点击角标（始终绘制在最上层，绝不被猫咪或键盘遮挡）
-    if (showKeyBubbles && !isDragging && (bubbles.length > 0 || mouseBadges.length > 0)) {
+    // Layer 2.5：贴边藏匿时在屏幕垂直边框绘制扒住边缘的双小猫爪
+    if (peekP > 0.25) {
+      const isLeft = peekVisualEdge === "left";
+      const edgeX = isLeft ? stageLeftEdge : stageRightEdge;
+      drawEdgePeekPaws(edgeX, stageMidY, isLeft, peekP, breath);
+    }
+
+    // Layer 3：打字立体键帽气泡与鼠标点击角标（始终绘制在最上层，贴边藏匿时自动隐去）
+    if (showKeyBubbles && !isDragging && peekP < 0.35 && (bubbles.length > 0 || mouseBadges.length > 0)) {
       if (!showDesk) {
         const uniformScale = Math.min((cssW * 0.94) / STAGE_W, (cssH * 0.94) / STAGE_H);
         const offsetX = (cssW - STAGE_W * uniformScale) * 0.5;
@@ -1648,6 +1894,7 @@ export function createPetRigEngine({ canvasEl, convertFileSrc }) {
     hasRig,
     setVisible,
     setDragging,
+    setPeekPreview,
     setRuntimeOptions,
     triggerEmote,
     onPointerHover,
@@ -1668,6 +1915,19 @@ export function createPetRigEngine({ canvasEl, convertFileSrc }) {
       lastTapAt,
       leftPawActive: leftPaw.active,
       rightPawActive: rightPaw.active,
+      peekAmount,
+      peekEdge:
+        peekPreviewEdge !== "none"
+          ? peekPreviewEdge
+          : manualPeekEdge !== "none"
+            ? manualPeekEdge
+            : autoPeekActive
+              ? peekVisualEdge
+              : "none",
+      autoPeekActive,
+      manualPeekEdge,
+      autoPeekSecs,
+      isHovering,
     }),
   };
 }

@@ -306,10 +306,25 @@
 
           <section class="pm-card">
             <div class="pm-card-head">
-              <span class="pm-card-title">桌宠位置</span>
+              <span class="pm-card-title">边框藏匿与位置</span>
               <span class="pm-muted-tag" id="pm-pos-status">贴边停靠</span>
             </div>
-            <button type="button" class="pm-wide-btn" id="btn-reset-pos">重置位置（吸附回屏幕边缘）</button>
+            <div class="pm-row">
+              <span class="pm-label">不打字自动缩边</span>
+              <div class="pm-seg pm-seg-4" role="radiogroup" aria-label="不打字自动缩边时长">
+                <button type="button" class="pm-seg-btn" data-autopeek="0">关</button>
+                <button type="button" class="pm-seg-btn" data-autopeek="15">15s</button>
+                <button type="button" class="pm-seg-btn" data-autopeek="30">30s</button>
+                <button type="button" class="pm-seg-btn" data-autopeek="60">60s</button>
+              </div>
+            </div>
+            <div class="pm-action-row">
+              <button type="button" class="pm-wide-btn" id="btn-toggle-peek">缩进屏幕边框</button>
+              <button type="button" class="pm-wide-btn" id="btn-reset-pos">复位到边缘</button>
+            </div>
+            <p class="pm-hint-text">
+              提示：直接把桌宠拖向屏幕左/右边缘即可手动缩进边框探头，拖回桌面即弹出；闲置自动缩边时敲任意键立刻弹回。
+            </p>
           </section>
         </div>
 
@@ -361,7 +376,7 @@
       <!-- 底部操作栏 -->
       <footer class="pm-footer">
         <button type="button" class="pm-foot-btn pm-foot-accent" id="btn-foot-skins">皮肤管理</button>
-        <button type="button" class="pm-foot-btn pm-foot-mid" id="btn-foot-about">版本 v1.1.2</button>
+        <button type="button" class="pm-foot-btn pm-foot-mid" id="btn-foot-about">版本 v1.1.3</button>
         <button type="button" class="pm-foot-btn pm-foot-danger" id="btn-foot-quit">退出</button>
       </footer>
     </div>

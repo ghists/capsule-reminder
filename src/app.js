@@ -353,6 +353,8 @@ async function enterState(nextState, options = {}) {
       return;
     }
 
+    capsuleEl.dataset.petResizing = "true";
+    skinMediaCtrl?.syncPetRigVisibility?.();
     capsuleEl.dataset.phase = "leaving";
     setTimeout(async () => {
       if (seq !== transitionSeq) return;
@@ -373,14 +375,22 @@ async function enterState(nextState, options = {}) {
         showExpandStatus("");
         slashHintsEl.hidden = true;
       }
-      skinMediaCtrl?.setPetPose("idle");
-      skinMediaCtrl?.renderSkinAvatar("idle");
       syncModeUi();
       try {
         await invoke("set_capsule_window_state", { mode: "idle", height: null });
       } catch (err) {
         console.error("收缩窗口失败", err);
       }
+      if (seq !== transitionSeq) return;
+      // 等待窗口收缩完成并稳定视口尺寸后再显示桌宠，避免在展开尺寸下闪现变大再缩小
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          if (seq !== transitionSeq || currentState !== "idle") return;
+          delete capsuleEl.dataset.petResizing;
+          skinMediaCtrl?.setPetPose("idle");
+          skinMediaCtrl?.renderSkinAvatar("idle");
+        });
+      });
     }, LEAVE_ANIMATION_MS);
     return;
   }
@@ -390,6 +400,7 @@ async function enterState(nextState, options = {}) {
     capsuleEl.dataset.phase === "leaving" &&
     !options.preview
   ) {
+    delete capsuleEl.dataset.petResizing;
     capsuleEl.dataset.phase = "shown";
     if (nextState === "expand") {
       expandOpenedAt = Date.now();
@@ -408,6 +419,8 @@ async function enterState(nextState, options = {}) {
     capsuleEl.dataset.phase === "hidden" ||
     capsuleEl.dataset.phase === "leaving";
 
+  // 展开前立刻隐藏并暂停桌宠画布，防止 OS 窗口放大瞬间把桌宠拉大一帧
+  capsuleEl.dataset.petResizing = "true";
   currentState = nextState;
   capsuleEl.dataset.state = nextState;
   viewExpandEl.hidden = nextState !== "expand";
@@ -1642,6 +1655,12 @@ function wireWindowAndViewListeners() {
         click_through: currentConfig?.ui?.click_through ?? false,
         float_x: currentConfig?.ui?.float_x ?? null,
         float_y: currentConfig?.ui?.float_y ?? null,
+        pet_x: currentConfig?.ui?.pet_x ?? null,
+        pet_y: currentConfig?.ui?.pet_y ?? null,
+        pet_key_bubbles: currentConfig?.ui?.pet_key_bubbles !== false,
+        pet_show_desk: currentConfig?.ui?.pet_show_desk !== false,
+        pet_auto_peek_secs: currentConfig?.ui?.pet_auto_peek_secs ?? 30,
+        pet_peek_edge: currentConfig?.ui?.pet_peek_edge || "none",
         countdown_mode: currentConfig?.ui?.countdown_mode ?? false,
         ui_scale: getUiScale(),
         opacity: getUiOpacity(),
@@ -1846,6 +1865,9 @@ async function init() {
   await listen("capsule://skin-changed", (event) => skinMediaCtrl?.applySkinPayload(event.payload));
   await listen("capsule://pet-input", (event) => skinMediaCtrl?.onPetInputPulse(event.payload));
   await listen("capsule://pet-emote", (event) => skinMediaCtrl?.triggerPetEmote?.(String(event.payload || "happy")));
+  await listen("capsule://pet-peek-preview", (event) =>
+    skinMediaCtrl?.setPetPeekPreview?.(String(event.payload || "none")),
+  );
   window.__capsulePetRigStats = () => skinMediaCtrl?.getPetRigStats?.() || null;
   await listen("capsule://config-changed", (event) => {
     const prevFloating = isFloatingMode();

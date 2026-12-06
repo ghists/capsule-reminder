@@ -111,11 +111,9 @@ body {
   padding: 6px;
   cursor: pointer;
   opacity: var(--ui-opacity, 1);
-  transform: scale(1);
-  will-change: transform, opacity;
-  transition:
-    opacity 0.18s ease,
-    transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+  transform: none;
+  will-change: opacity;
+  transition: opacity 0.14s ease;
 }
 
 #capsule[data-pet-kind="rig"] .pet-dock {
@@ -131,18 +129,34 @@ body {
   pointer-events: none;
 }
 
+/* 展开、收回动画以及窗口尺寸切换期间立刻隐藏桌宠，彻底杜绝收回时桌宠在展开窗口尺寸下突然放大再缩小的跳变 */
 #capsule[data-phase="entering"] .pet-dock,
 #capsule[data-phase="shown"] .pet-dock,
+#capsule[data-phase="leaving"] .pet-dock,
+#capsule[data-pet-resizing="true"] .pet-dock,
 #capsule[data-floating="true"] .pet-dock {
-  opacity: 0;
-  transform: scale(0.84);
-  pointer-events: none;
+  opacity: 0 !important;
+  visibility: hidden !important;
+  transition: none !important;
+  pointer-events: none !important;
 }
 
-#capsule[data-phase="leaving"] .pet-dock {
-  opacity: 0.88;
-  transform: scale(0.96);
-  pointer-events: none;
+/* 单图桌宠（如星夜猫娘）贴边躲猫猫侧身探头动效 */
+#capsule[data-pet-kind="sprite"][data-pet-peek="right"] .pet-sprite {
+  animation: none;
+  transform: translateX(42%) rotate(-24deg);
+  transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+}
+#capsule[data-pet-kind="sprite"][data-pet-peek="right"] .pet-dock:hover .pet-sprite {
+  transform: translateX(30%) rotate(-18deg);
+}
+#capsule[data-pet-kind="sprite"][data-pet-peek="left"] .pet-sprite {
+  animation: none;
+  transform: scaleX(var(--pet-flip-x, 1)) translateX(-42%) rotate(24deg);
+  transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+}
+#capsule[data-pet-kind="sprite"][data-pet-peek="left"] .pet-dock:hover .pet-sprite {
+  transform: scaleX(var(--pet-flip-x, 1)) translateX(-30%) rotate(18deg);
 }
 
 .pet-sprite {

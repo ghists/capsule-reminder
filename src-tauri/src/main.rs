@@ -82,6 +82,10 @@ pub struct AppState {
     pub pet_menu_close_gen: Arc<AtomicU64>,
     /// 右键快捷浮窗当前是否正在拖拽标题栏（拖拽期间禁止失焦自动隐藏）
     pub pet_menu_dragging: Arc<AtomicBool>,
+    /// 桌宠拖动过程中的实时边框藏匿预览侧（"none" | "left" | "right"）
+    pub pet_drag_peek_preview: Arc<Mutex<String>>,
+    /// 桌宠因长时间不打字自动缩边前记住的原位置（再次打字时自动滑回原位）
+    pub pet_auto_peek_saved_pos: Arc<Mutex<Option<(i32, i32)>>>,
 }
 
 /// 解析当前生效的缓存与历史存储根目录
@@ -435,6 +439,24 @@ pub fn apply_capsule_window_geometry_opts(
                 ui_cfg.float_x,
                 ui_cfg.float_y,
             )
+        } else if effective_mode == "idle"
+            && is_pet_skin
+            && (ui_cfg.pet_peek_edge == "left" || ui_cfg.pet_peek_edge == "right")
+        {
+            // 手动缩进边框探头时严格紧贴屏幕最外侧 0px 边缘，使小猫爪正好扒住边框无悬空缝隙
+            let flush_x = if ui_cfg.pet_peek_edge == "left" {
+                m_pos.x
+            } else {
+                m_pos.x + (m_size.width as i32) - (pw as i32)
+            };
+            let min_y = m_pos.y;
+            let max_y = (m_pos.y + m_size.height as i32 - ph as i32).max(min_y);
+            let default_y = m_pos.y
+                + (((m_size.height as i32 - ph as i32).max(0)) as f64
+                    * ui_cfg.dock_y_ratio.clamp(0.05, 0.95))
+                .round() as i32;
+            let flush_y = ui_cfg.pet_y.unwrap_or(default_y).clamp(min_y, max_y);
+            (flush_x, flush_y)
         } else if is_pet_skin && ui_cfg.pet_x.is_some() && ui_cfg.pet_y.is_some() {
             let px = ui_cfg.pet_x.unwrap();
             let py = ui_cfg.pet_y.unwrap();
@@ -482,6 +504,12 @@ pub fn apply_capsule_window_geometry_opts(
         window
             .set_size(tauri::LogicalSize::new(logical_w, logical_h))
             .map_err(|e| format!("调整窗口逻辑尺寸失败: {e}"))?;
+    }
+
+    if effective_mode != "idle" {
+        if let Ok(mut saved) = state.pet_auto_peek_saved_pos.lock() {
+            *saved = None;
+        }
     }
 
     if effective_mode == "suggest"
@@ -537,12 +565,159 @@ pub fn apply_capsule_window_geometry(
 }
 
 /// 开始手动拖动：记录光标相对窗口左上角的物理偏移，中止正在进行的磁吸动画
+/// 参考 KuroCat detect_corner_safe_peek_edge：判断桌宠拖动是否已推入屏幕左/右边框触发藏匿探头
+pub fn detect_pet_peek_edge(
+    cursor_x: i32,
+    cursor_y: i32,
+    win_x: i32,
+    win_w: i32,
+    m_x: i32,
+    m_y: i32,
+    m_w: i32,
+    m_h: i32,
+) -> &'static str {
+    let m_r = m_x + m_w;
+    let m_b = m_y + m_h;
+    let left_push = m_x - win_x;
+    let right_push = (win_x + win_w) - m_r;
+    let deep_side = ((win_w as f64) * 0.16).round() as i32;
+    let very_deep_side = ((win_w as f64) * 0.25).round() as i32;
+    let mild_side = ((win_w as f64) * 0.04).round() as i32;
+
+    let cursor_at_left = cursor_x <= m_x + 12;
+    let cursor_at_right = cursor_x >= m_r - 12;
+
+    // 96px 四角安全区：停靠在角落时不轻易误触侧边藏匿，除非用户明确深度推进边框
+    let corner_guard = 96;
+    let in_corner = ((cursor_x - m_x) < corner_guard || (m_r - cursor_x) < corner_guard)
+        && ((cursor_y - m_y) < corner_guard || (m_b - cursor_y) < corner_guard);
+    if in_corner {
+        if left_push >= very_deep_side {
+            return "left";
+        }
+        if right_push >= very_deep_side {
+            return "right";
+        }
+        return "none";
+    }
+
+    if (cursor_at_left && left_push >= mild_side) || left_push >= deep_side {
+        return "left";
+    }
+    if (cursor_at_right && right_push >= mild_side) || right_push >= deep_side {
+        return "right";
+    }
+    "none"
+}
+
+/// 长时间不打字时自动将自由停靠中的桌宠平滑滑入最近屏幕侧边框，打字唤醒后自动滑回原位
+pub fn set_pet_auto_peek(app: &AppHandle, active: bool) -> Result<String, String> {
+    let window = app
+        .get_webview_window("main")
+        .ok_or_else(|| "未找到主胶囊窗口".to_string())?;
+    let state = app.state::<AppState>();
+
+    let (is_pet_idle, dock_edge, saved_free_pos, manual_peek) = {
+        let is_pet = state
+            .active_skin_layout
+            .read()
+            .map(|l| l.is_pet_mode())
+            .unwrap_or(false);
+        let is_idle = state
+            .window_mode
+            .read()
+            .map(|m| m.as_str() == "idle")
+            .unwrap_or(false);
+        let cfg = state
+            .config
+            .read()
+            .map(|c| c.clone())
+            .unwrap_or_default();
+        let free = match (cfg.ui.pet_x, cfg.ui.pet_y) {
+            (Some(px), Some(py)) => Some((px, py)),
+            _ => None,
+        };
+        (
+            is_pet && is_idle && !cfg.ui.floating_mode,
+            cfg.ui.dock_edge,
+            free,
+            cfg.ui.pet_peek_edge,
+        )
+    };
+
+    if !is_pet_idle {
+        return Ok("none".to_string());
+    }
+    if manual_peek == "left" || manual_peek == "right" {
+        return Ok(manual_peek);
+    }
+
+    let win_pos = window
+        .outer_position()
+        .map_err(|e| format!("读取桌宠位置失败: {e}"))?;
+    let win_size = window
+        .outer_size()
+        .map_err(|e| format!("读取桌宠尺寸失败: {e}"))?;
+    let cx = win_pos.x + (win_size.width as i32) / 2;
+    let cy = win_pos.y + (win_size.height as i32) / 2;
+    let monitor = find_monitor_at_point(&window, cx, cy)
+        .or_else(|| window.current_monitor().ok().flatten())
+        .or_else(|| window.primary_monitor().ok().flatten());
+
+    if active {
+        let Some(mon) = monitor else {
+            return Ok(if dock_edge == "left" {
+                "left".to_string()
+            } else {
+                "right".to_string()
+            });
+        };
+        let m_pos = mon.position();
+        let m_size = mon.size();
+        let mid_x = m_pos.x + (m_size.width as i32) / 2;
+        let edge = if cx < mid_x { "left" } else { "right" };
+        let flush_x = if edge == "left" {
+            m_pos.x
+        } else {
+            m_pos.x + (m_size.width as i32) - (win_size.width as i32)
+        };
+        if (win_pos.x - flush_x).abs() > 4 {
+            if let Ok(mut guard) = state.pet_auto_peek_saved_pos.lock() {
+                if guard.is_none() {
+                    *guard = Some((win_pos.x, win_pos.y));
+                }
+            }
+            let _ = window.set_position(PhysicalPosition::new(flush_x, win_pos.y));
+        }
+        Ok(edge.to_string())
+    } else {
+        let restore_pos = state
+            .pet_auto_peek_saved_pos
+            .lock()
+            .ok()
+            .and_then(|mut g| g.take())
+            .or(saved_free_pos);
+        if let Some((rx, ry)) = restore_pos {
+            if (win_pos.x - rx).abs() > 4 || (win_pos.y - ry).abs() > 4 {
+                let _ = window.set_position(PhysicalPosition::new(rx, ry));
+            }
+        }
+        Ok("none".to_string())
+    }
+}
+
 pub fn begin_capsule_drag(app: &AppHandle) -> Result<(), String> {
     let window = app
         .get_webview_window("main")
         .ok_or_else(|| "未找到主胶囊窗口".to_string())?;
     let state = app.state::<AppState>();
     state.drag_seq.fetch_add(1, Ordering::SeqCst);
+    if let Ok(mut g) = state.pet_drag_peek_preview.lock() {
+        *g = "none".to_string();
+    }
+    if let Ok(mut g) = state.pet_auto_peek_saved_pos.lock() {
+        *g = None;
+    }
 
     let cursor = window
         .cursor_position()
@@ -607,14 +782,46 @@ pub fn update_capsule_drag(app: &AppHandle) -> Result<(), String> {
     {
         let m_pos = mon.position();
         let m_size = mon.size();
-        if is_floating || is_pet_idle {
-            let min_x = m_pos.x;
-            let max_x = (m_pos.x + m_size.width as i32 - win_size.width as i32).max(min_x);
+        if is_pet_idle {
+            // 允许桌宠向左右屏幕边框推进最多 28% 宽度以触发 KuroCat 风格贴边躲猫猫预览
+            let overhang = ((win_size.width as f64) * 0.28).round() as i32;
+            let min_x = m_pos.x - overhang;
+            let max_x = (m_pos.x + m_size.width as i32 - win_size.width as i32 + overhang).max(min_x);
             target_x = target_x.clamp(min_x, max_x);
+            let min_y = m_pos.y;
+            let max_y = (m_pos.y + m_size.height as i32 - win_size.height as i32).max(min_y);
+            target_y = target_y.clamp(min_y, max_y);
+
+            let preview = detect_pet_peek_edge(
+                cursor.x.round() as i32,
+                cursor.y.round() as i32,
+                target_x,
+                win_size.width as i32,
+                m_pos.x,
+                m_pos.y,
+                m_size.width as i32,
+                m_size.height as i32,
+            );
+            let mut changed = false;
+            if let Ok(mut prev) = state.pet_drag_peek_preview.lock() {
+                if prev.as_str() != preview {
+                    *prev = preview.to_string();
+                    changed = true;
+                }
+            }
+            if changed {
+                let _ = app.emit("capsule://pet-peek-preview", preview);
+            }
+        } else {
+            if is_floating {
+                let min_x = m_pos.x;
+                let max_x = (m_pos.x + m_size.width as i32 - win_size.width as i32).max(min_x);
+                target_x = target_x.clamp(min_x, max_x);
+            }
+            let min_y = m_pos.y;
+            let max_y = (m_pos.y + m_size.height as i32 - win_size.height as i32).max(min_y);
+            target_y = target_y.clamp(min_y, max_y);
         }
-        let min_y = m_pos.y;
-        let max_y = (m_pos.y + m_size.height as i32 - win_size.height as i32).max(min_y);
-        target_y = target_y.clamp(min_y, max_y);
     }
 
     window
@@ -703,13 +910,73 @@ pub async fn end_capsule_drag(app: &AppHandle) -> Result<Config, String> {
         (is_idle && layout.is_pet_mode() && layout.pet_free_drag, layout)
     };
 
-    // 桌宠待机自由停靠模式：拖到屏幕左右边缘 28px 内自动贴边吸附，放桌面中央/角落则停在原位
+    // 桌宠待机自由停靠 + 推入左右边框藏匿模式
     if is_pet_free_idle {
+        if let Ok(mut prev) = state.pet_drag_peek_preview.lock() {
+            *prev = "none".to_string();
+        }
+        let _ = app.emit("capsule://pet-peek-preview", "none");
+
         if let Some(mon) = monitor.as_ref() {
             let m_pos = mon.position();
             let m_size = mon.size();
             let sf = mon.scale_factor();
-            let snap_px = (28.0 * sf.max(1.0)).round() as i32;
+            let cursor_pt = window
+                .cursor_position()
+                .map(|p| (p.x.round() as i32, p.y.round() as i32))
+                .unwrap_or((center_x, center_y));
+
+            // 1. 检测是否主动推进左右屏幕边框 -> 缩进边框探头藏匿（参考 KuroCat）
+            let peek_edge = detect_pet_peek_edge(
+                cursor_pt.0,
+                cursor_pt.1,
+                win_pos.x,
+                win_size.width as i32,
+                m_pos.x,
+                m_pos.y,
+                m_size.width as i32,
+                m_size.height as i32,
+            );
+            if peek_edge != "none" {
+                let flush_x = if peek_edge == "left" {
+                    m_pos.x
+                } else {
+                    m_pos.x + (m_size.width as i32) - (win_size.width as i32)
+                };
+                let margin = (8.0 * sf.max(1.0)).round() as i32;
+                let min_y = m_pos.y + margin;
+                let max_y = (m_pos.y + m_size.height as i32 - win_size.height as i32 - margin).max(min_y);
+                let cy = win_pos.y.clamp(min_y, max_y);
+                let _ = window.set_position(PhysicalPosition::new(flush_x, cy));
+
+                let (_, ratio) = compute_snap_result(
+                    (flush_x, cy),
+                    (win_size.width, win_size.height),
+                    (m_pos.x, m_pos.y),
+                    (m_size.width, m_size.height),
+                );
+                let updated_cfg = {
+                    let mut guard = state
+                        .config
+                        .write()
+                        .map_err(|_| "写入配置锁失败".to_string())?;
+                    guard.ui.dock_edge = peek_edge.to_string();
+                    guard.ui.dock_y_ratio = ratio;
+                    guard.ui.pet_x = None;
+                    guard.ui.pet_y = None;
+                    guard.ui.pet_peek_edge = peek_edge.to_string();
+                    guard.validate()?;
+                    guard.clone()
+                };
+                if let Err(e) = storage::save_config(&state.data_dir, &updated_cfg) {
+                    eprintln!("[drag] 保存桌宠贴边藏匿状态失败: {e}");
+                }
+                let _ = app.emit("capsule://config-changed", &updated_cfg);
+                return Ok(updated_cfg);
+            }
+
+            // 2. 否则解除手动藏匿：放桌面中央/角落则停在原位，距边缘 24px 内柔和贴边正坐
+            let snap_px = (24.0 * sf.max(1.0)).round() as i32;
             let near_left = (win_pos.x - m_pos.x).abs() <= snap_px;
             let near_right =
                 ((m_pos.x + m_size.width as i32) - (win_pos.x + win_size.width as i32)).abs()
@@ -740,6 +1007,7 @@ pub async fn end_capsule_drag(app: &AppHandle) -> Result<Config, String> {
                     guard.ui.pet_y = Some(cy);
                     guard.ui.dock_edge = edge.to_string();
                     guard.ui.dock_y_ratio = ratio;
+                    guard.ui.pet_peek_edge = "none".to_string();
                     guard.validate()?;
                     guard.clone()
                 };
@@ -792,6 +1060,7 @@ pub async fn end_capsule_drag(app: &AppHandle) -> Result<Config, String> {
         guard.ui.dock_y_ratio = new_y_ratio;
         guard.ui.pet_x = None;
         guard.ui.pet_y = None;
+        guard.ui.pet_peek_edge = "none".to_string();
         guard.validate()?;
         guard.clone()
     };
@@ -1741,6 +2010,9 @@ pub fn handle_pet_menu_action(
                 guard.ui.dock_edge = normalized.to_string();
                 guard.ui.pet_x = None;
                 guard.ui.pet_y = None;
+                if guard.ui.pet_peek_edge != "none" {
+                    guard.ui.pet_peek_edge = normalized.to_string();
+                }
                 guard.clone()
             };
             storage::save_config(&state.data_dir, &updated)?;
@@ -1799,10 +2071,56 @@ pub fn handle_pet_menu_action(
         "reset_pos" => {
             touch_pet_menu_grace(app);
             let state = app.state::<AppState>();
+            if let Ok(mut g) = state.pet_auto_peek_saved_pos.lock() {
+                *g = None;
+            }
             let updated = {
                 let mut guard = state.config.write().map_err(|_| "写入配置锁失败".to_string())?;
                 guard.ui.pet_x = None;
                 guard.ui.pet_y = None;
+                guard.ui.pet_peek_edge = "none".to_string();
+                guard.clone()
+            };
+            storage::save_config(&state.data_dir, &updated)?;
+            let _ = apply_capsule_window_geometry_opts(app, "idle", None, Some(false));
+            let _ = app.emit("capsule://config-changed", &updated);
+        }
+        "set_auto_peek_secs" => {
+            touch_pet_menu_grace(app);
+            let secs = value
+                .as_ref()
+                .and_then(|v| v.as_u64())
+                .unwrap_or(30)
+                .min(600) as u32;
+            let state = app.state::<AppState>();
+            let updated = {
+                let mut guard = state.config.write().map_err(|_| "写入配置锁失败".to_string())?;
+                guard.ui.pet_auto_peek_secs = secs;
+                guard.clone()
+            };
+            storage::save_config(&state.data_dir, &updated)?;
+            let _ = app.emit("capsule://config-changed", &updated);
+        }
+        "toggle_manual_peek" => {
+            touch_pet_menu_grace(app);
+            let state = app.state::<AppState>();
+            if let Ok(mut g) = state.pet_auto_peek_saved_pos.lock() {
+                *g = None;
+            }
+            let updated = {
+                let mut guard = state.config.write().map_err(|_| "写入配置锁失败".to_string())?;
+                if guard.ui.pet_peek_edge == "none" {
+                    let edge = if guard.ui.dock_edge == "left" {
+                        "left"
+                    } else {
+                        "right"
+                    };
+                    guard.ui.pet_peek_edge = edge.to_string();
+                    guard.ui.pet_x = None;
+                    guard.ui.pet_y = None;
+                } else {
+                    guard.ui.pet_peek_edge = "none".to_string();
+                }
                 guard.clone()
             };
             storage::save_config(&state.data_dir, &updated)?;
@@ -2132,6 +2450,8 @@ fn main() {
                 pet_menu_visible: Arc::new(AtomicBool::new(false)),
                 pet_menu_close_gen: Arc::new(AtomicU64::new(0)),
                 pet_menu_dragging: Arc::new(AtomicBool::new(false)),
+                pet_drag_peek_preview: Arc::new(Mutex::new("none".to_string())),
+                pet_auto_peek_saved_pos: Arc::new(Mutex::new(None)),
             });
 
             #[cfg(windows)]
@@ -2264,6 +2584,7 @@ fn main() {
             commands::begin_capsule_drag,
             commands::update_capsule_drag,
             commands::end_capsule_drag,
+            commands::set_pet_auto_peek,
             commands::open_data_dir,
             commands::open_skins_dir,
             commands::open_settings_window,
@@ -2505,6 +2826,29 @@ mod tests {
         assert_eq!(
             main_args, WEBVIEW_BROWSER_ARGS,
             "WEBVIEW_BROWSER_ARGS 必须与 tauri.conf.json 逐字节一致，否则第 2 个窗口会触发 0x8007139F"
+        );
+    }
+
+    #[test]
+    fn detect_pet_peek_edge_supports_left_right_and_corner_safe_zone() {
+        // 1920x1080 显示器，桌宠宽 248px
+        assert_eq!(
+            detect_pet_peek_edge(1918, 500, 1700, 248, 0, 0, 1920, 1080),
+            "right"
+        );
+        assert_eq!(
+            detect_pet_peek_edge(2, 500, -30, 248, 0, 0, 1920, 1080),
+            "left"
+        );
+        // 屏幕中央不触发藏匿
+        assert_eq!(
+            detect_pet_peek_edge(960, 500, 840, 248, 0, 0, 1920, 1080),
+            "none"
+        );
+        // 右下角 96px 安全区轻推不误触发
+        assert_eq!(
+            detect_pet_peek_edge(1916, 1040, 1690, 248, 0, 0, 1920, 1080),
+            "none"
         );
     }
 }

@@ -72,6 +72,14 @@ fn default_ui_bg_opacity() -> f64 {
     0.94
 }
 
+fn default_pet_auto_peek_secs() -> u32 {
+    30
+}
+
+fn default_pet_peek_edge() -> String {
+    "none".to_string()
+}
+
 /// 悬浮胶囊界面与交互配置
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -108,6 +116,12 @@ pub struct UiConfig {
     /// 骨骼桌宠是否在脚下显示立体 65% 机械键盘与小白鼠
     #[serde(default = "default_true_bool")]
     pub pet_show_desk: bool,
+    /// 桌宠连续无键盘输入后自动缩进屏幕边框的秒数（0 表示关闭自动缩边，默认 30 秒）
+    #[serde(default = "default_pet_auto_peek_secs")]
+    pub pet_auto_peek_secs: u32,
+    /// 手动拖入或固定在屏幕边框的藏匿侧（"none" | "left" | "right"）
+    #[serde(default = "default_pet_peek_edge")]
+    pub pet_peek_edge: String,
     /// 倒计时紧凑模式
     #[serde(default)]
     pub countdown_mode: bool,
@@ -142,6 +156,8 @@ impl Default for UiConfig {
             pet_y: None,
             pet_key_bubbles: true,
             pet_show_desk: true,
+            pet_auto_peek_secs: default_pet_auto_peek_secs(),
+            pet_peek_edge: default_pet_peek_edge(),
             countdown_mode: false,
             ui_scale: default_ui_scale(),
             opacity: default_ui_opacity(),
@@ -994,6 +1010,13 @@ impl Config {
         if !self.ui.floating_mode {
             self.ui.click_through = false;
         }
+
+        self.ui.pet_auto_peek_secs = self.ui.pet_auto_peek_secs.min(600);
+        let peek_norm = self.ui.pet_peek_edge.trim().to_ascii_lowercase();
+        self.ui.pet_peek_edge = match peek_norm.as_str() {
+            "left" | "right" => peek_norm,
+            _ => "none".to_string(),
+        };
 
         if !self.ui.ui_scale.is_finite() {
             self.ui.ui_scale = default_ui_scale();

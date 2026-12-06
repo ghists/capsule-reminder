@@ -63,6 +63,8 @@ const lblOpacityValEl = document.getElementById("lbl-opacity-val");
 
 const rigModeTagEl = document.getElementById("pm-rig-mode-tag");
 const emoteBtns = Array.from(document.querySelectorAll(".pm-emote-btn[data-emote]"));
+const autoPeekBtns = Array.from(document.querySelectorAll(".pm-seg-btn[data-autopeek]"));
+const btnTogglePeekEl = document.getElementById("btn-toggle-peek");
 const posStatusEl = document.getElementById("pm-pos-status");
 const btnResetPosEl = document.getElementById("btn-reset-pos");
 
@@ -415,7 +417,7 @@ function renderMenuState(state) {
   brandIconEl.textContent = state.active_skin_is_rig ? "🎀" : ui.active_skin === "default" ? "💊" : "🐾";
   brandTitleEl.textContent = `提醒胶囊 · ${skinName}`;
   brandTitleEl.title = state.active_skin_name || skinName;
-  btnFootAboutEl.textContent = `版本 v${state.version || "1.1.2"}`;
+  btnFootAboutEl.textContent = `版本 v${state.version || "1.1.3"}`;
 
   const dnd = Boolean(fatigue.dnd_mode);
   const floating = Boolean(ui.floating_mode);
@@ -486,9 +488,26 @@ function renderMenuState(state) {
   updateRangeVisual(rangeOpacityEl, lblOpacityValEl, opacityPct, 25, 100);
 
   // 互动页状态
+  const autoPeekSecs = Number.isFinite(Number(ui.pet_auto_peek_secs)) ? Number(ui.pet_auto_peek_secs) : 30;
+  const peekEdge = ui.pet_peek_edge === "left" || ui.pet_peek_edge === "right" ? ui.pet_peek_edge : "none";
+  for (const btn of autoPeekBtns) {
+    btn.classList.toggle("is-active", Number(btn.dataset.autopeek) === autoPeekSecs);
+  }
   rigModeTagEl.textContent = state.active_skin_is_rig ? "15层骨骼" : ui.active_skin === "default" ? "侧边胶囊" : "单图桌宠";
-  posStatusEl.textContent = hasFreePos ? "自由停靠" : edge === "left" ? "吸附左侧" : "吸附右侧";
-  btnResetPosEl.disabled = !hasFreePos;
+  posStatusEl.textContent =
+    peekEdge !== "none"
+      ? peekEdge === "left"
+        ? "藏匿左边框"
+        : "藏匿右边框"
+      : hasFreePos
+        ? "自由停靠"
+        : edge === "left"
+          ? "吸附左侧"
+          : "吸附右侧";
+  if (btnTogglePeekEl) {
+    btnTogglePeekEl.textContent = peekEdge !== "none" ? "从边框拉出桌面" : "缩进屏幕边框";
+  }
+  btnResetPosEl.disabled = !hasFreePos && peekEdge === "none";
 
   // 系统开关
   setSwitchChecked(swDndEl, dnd);
@@ -766,6 +785,20 @@ for (const btn of emoteBtns) {
     runMenuAction("emote", btn.dataset.emote);
     const labelMap = { happy: "已触发开心摸头 💖", sleep: "已切换打盹模式 💤", wake: "已唤醒小猫 ⚡" };
     showInlineToast(labelMap[btn.dataset.emote] || "已触发互动", "ok", 1800);
+  });
+}
+
+for (const btn of autoPeekBtns) {
+  btn.addEventListener("click", () => {
+    const secs = Number(btn.dataset.autopeek) || 0;
+    runMenuAction("set_auto_peek_secs", secs);
+    showInlineToast(secs > 0 ? `已设为 ${secs} 秒不打字自动缩进边框` : "已关闭空闲自动缩边", "ok", 1800);
+  });
+}
+
+if (btnTogglePeekEl) {
+  btnTogglePeekEl.addEventListener("click", () => {
+    runMenuAction("toggle_manual_peek");
   });
 }
 

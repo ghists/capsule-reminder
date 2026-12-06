@@ -57,7 +57,7 @@ pub async fn probe_url_fetch(url: &str, max_fetch_kb: usize) -> Result<String, S
     }
 
     let client = reqwest::Client::builder()
-        .user_agent("CapsuleReminder/1.1.2")
+        .user_agent("CapsuleReminder/1.1.3")
         .timeout(Duration::from_secs(10))
         .build()
         .map_err(|e| format!("构造抓取客户端失败: {e}"))?;

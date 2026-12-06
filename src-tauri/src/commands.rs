@@ -1005,7 +1005,7 @@ pub async fn install_skin_from_url(
 
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(45))
-        .user_agent("Capsule-Reminder/1.1.2")
+        .user_agent("Capsule-Reminder/1.1.3")
         .build()
         .map_err(|e| format!("初始化网络客户端失败: {e}"))?;
 
@@ -1163,6 +1163,11 @@ pub fn update_capsule_drag(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 pub async fn end_capsule_drag(app: AppHandle) -> Result<Config, String> {
     crate::end_capsule_drag(&app).await
+}
+
+#[tauri::command]
+pub fn set_pet_auto_peek(app: AppHandle, active: bool) -> Result<String, String> {
+    crate::set_pet_auto_peek(&app, active)
 }
 
 #[tauri::command]

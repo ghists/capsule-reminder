@@ -22,11 +22,29 @@ export function createSkinMediaController({
     skinListEl,
   } = elements;
   const petRigEngine = petRigCanvasEl
-    ? createPetRigEngine({ canvasEl: petRigCanvasEl, convertFileSrc })
+    ? createPetRigEngine({
+        canvasEl: petRigCanvasEl,
+        convertFileSrc,
+        onAutoPeekChange: (active) =>
+          invoke("set_pet_auto_peek", { active: Boolean(active) }).catch(() => "none"),
+      })
     : null;
 
   let currentSkin = null;
   let currentPetPose = "idle";
+  let spritePeekPreview = "none";
+
+  function syncSpritePeekAttr() {
+    if (!capsuleEl) return;
+    const uiCfg = getCurrentConfig()?.ui || {};
+    const effective =
+      spritePeekPreview !== "none"
+        ? spritePeekPreview
+        : uiCfg.pet_peek_edge === "left" || uiCfg.pet_peek_edge === "right"
+          ? uiCfg.pet_peek_edge
+          : "none";
+    capsuleEl.dataset.petPeek = effective;
+  }
 
   function isRigMode() {
     return Boolean(
@@ -49,7 +67,8 @@ export function createSkinMediaController({
   function syncPetRigVisibility() {
     if (!petRigEngine) return;
     const floating = Boolean(getCurrentConfig()?.ui?.floating_mode);
-    const showRig = isRigMode() && getCurrentState() === "idle" && !floating;
+    const resizing = capsuleEl?.dataset?.petResizing === "true";
+    const showRig = isRigMode() && getCurrentState() === "idle" && !floating && !resizing;
     petRigEngine.setVisible(showRig);
   }
 
@@ -89,6 +108,11 @@ export function createSkinMediaController({
         ...layout,
         userShowDesk: uiCfg.pet_show_desk !== false,
         showKeyBubbles: uiCfg.pet_key_bubbles !== false,
+        autoPeekSecs: Number.isFinite(Number(uiCfg.pet_auto_peek_secs))
+          ? Number(uiCfg.pet_auto_peek_secs)
+          : 30,
+        manualPeekEdge: uiCfg.pet_peek_edge || "none",
+        dockEdge: uiCfg.dock_edge === "left" ? "left" : "right",
       });
       syncPetRigVisibility();
       return;
@@ -121,6 +145,7 @@ export function createSkinMediaController({
     }
     petSpriteEl.hidden = false;
     petDockEl.hidden = false;
+    syncSpritePeekAttr();
   }
 
   function setPetPose(pose = "idle") {
@@ -168,8 +193,21 @@ export function createSkinMediaController({
     petRigEngine?.setRuntimeOptions({
       showDesk: uiCfg.pet_show_desk !== false,
       showKeyBubbles: uiCfg.pet_key_bubbles !== false,
+      autoPeekSecs: Number.isFinite(Number(uiCfg.pet_auto_peek_secs))
+        ? Number(uiCfg.pet_auto_peek_secs)
+        : 30,
+      manualPeekEdge: uiCfg.pet_peek_edge || "none",
+      dockEdge: uiCfg.dock_edge === "left" ? "left" : "right",
     });
+    syncSpritePeekAttr();
     syncPetRigVisibility();
+  }
+
+  function setPetPeekPreview(edge) {
+    const norm = edge === "left" || edge === "right" ? edge : "none";
+    spritePeekPreview = norm;
+    petRigEngine?.setPeekPreview?.(norm);
+    syncSpritePeekAttr();
   }
 
   function triggerPetEmote(emote) {
@@ -357,6 +395,7 @@ export function createSkinMediaController({
     onPetInputPulse,
     syncPetRigVisibility,
     syncPetRuntimeConfig,
+    setPetPeekPreview,
     triggerPetEmote,
     getPetRigStats,
     renderPetSprite,
