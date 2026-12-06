@@ -1406,6 +1406,13 @@ function wireWindowAndViewListeners() {
       if (Date.now() < suppressClickUntil || isDragging) return;
       if (currentState === "idle") enterState("expand");
     });
+
+    petDockEl.addEventListener("contextmenu", (e) => {
+      if (currentState !== "idle" || isDragging) return;
+      e.preventDefault();
+      e.stopPropagation();
+      invoke("show_pet_context_menu").catch((err) => console.error("打开桌宠右键菜单失败", err));
+    });
   }
 
   window.addEventListener("blur", () => {
@@ -1821,6 +1828,7 @@ async function init() {
   });
   await listen("capsule://skin-changed", (event) => skinMediaCtrl?.applySkinPayload(event.payload));
   await listen("capsule://pet-input", (event) => skinMediaCtrl?.onPetInputPulse(event.payload));
+  await listen("capsule://pet-emote", (event) => skinMediaCtrl?.triggerPetEmote?.(String(event.payload || "happy")));
   window.__capsulePetRigStats = () => skinMediaCtrl?.getPetRigStats?.() || null;
   await listen("capsule://config-changed", (event) => {
     const prevFloating = isFloatingMode();
@@ -1829,7 +1837,7 @@ async function init() {
     const prevScale = getUiScale();
     currentConfig = event.payload;
     syncModeUi();
-    skinMediaCtrl?.syncPetRigVisibility?.();
+    skinMediaCtrl?.syncPetRuntimeConfig?.();
     const nextFloating = isFloatingMode();
     const nextCountdown = isCountdownMode();
     const nextClickThrough = isClickThrough();

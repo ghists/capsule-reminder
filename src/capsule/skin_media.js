@@ -79,12 +79,17 @@ export function createSkinMediaController({
     petDockEl.removeAttribute("title");
 
     if (isRigMode() && petRigCanvasEl && petRigEngine) {
+      const uiCfg = getCurrentConfig()?.ui || {};
       capsuleEl.dataset.petKind = "rig";
       petSpriteEl.hidden = true;
       petSpriteEl.removeAttribute("src");
       petRigCanvasEl.hidden = false;
       petDockEl.hidden = false;
-      petRigEngine.loadRig(assets.pet_rig, layout);
+      petRigEngine.loadRig(assets.pet_rig, {
+        ...layout,
+        userShowDesk: uiCfg.pet_show_desk !== false,
+        showKeyBubbles: uiCfg.pet_key_bubbles !== false,
+      });
       syncPetRigVisibility();
       return;
     }
@@ -155,6 +160,25 @@ export function createSkinMediaController({
   function onPetInputPulse(pulse) {
     if (isRigMode()) {
       petRigEngine?.onInputPulse(pulse);
+    }
+  }
+
+  function syncPetRuntimeConfig() {
+    const uiCfg = getCurrentConfig()?.ui || {};
+    petRigEngine?.setRuntimeOptions({
+      showDesk: uiCfg.pet_show_desk !== false,
+      showKeyBubbles: uiCfg.pet_key_bubbles !== false,
+    });
+    syncPetRigVisibility();
+  }
+
+  function triggerPetEmote(emote) {
+    if (isRigMode()) {
+      petRigEngine?.triggerEmote(emote);
+    } else if (emote === "happy") {
+      setPetPose("hover");
+    } else {
+      setPetPose("idle");
     }
   }
 
@@ -332,6 +356,8 @@ export function createSkinMediaController({
     setPetDragging,
     onPetInputPulse,
     syncPetRigVisibility,
+    syncPetRuntimeConfig,
+    triggerPetEmote,
     getPetRigStats,
     renderPetSprite,
     renderSkinAvatar,

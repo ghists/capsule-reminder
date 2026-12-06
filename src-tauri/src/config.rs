@@ -102,6 +102,12 @@ pub struct UiConfig {
     /// 外挂桌宠自由停靠物理 Y 坐标（None 表示按 dock_y_ratio 贴边）
     #[serde(default)]
     pub pet_y: Option<i32>,
+    /// 桌宠打字时是否飘出立体按键气泡与鼠标点击角标
+    #[serde(default = "default_true_bool")]
+    pub pet_key_bubbles: bool,
+    /// 骨骼桌宠是否在脚下显示立体 65% 机械键盘与小白鼠
+    #[serde(default = "default_true_bool")]
+    pub pet_show_desk: bool,
     /// 倒计时紧凑模式
     #[serde(default)]
     pub countdown_mode: bool,
@@ -134,6 +140,8 @@ impl Default for UiConfig {
             float_y: None,
             pet_x: None,
             pet_y: None,
+            pet_key_bubbles: true,
+            pet_show_desk: true,
             countdown_mode: false,
             ui_scale: default_ui_scale(),
             opacity: default_ui_opacity(),

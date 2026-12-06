@@ -1005,7 +1005,7 @@ pub async fn install_skin_from_url(
 
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(45))
-        .user_agent("Capsule-Reminder/1.2.1")
+        .user_agent("Capsule-Reminder/1.1.0")
         .build()
         .map_err(|e| format!("初始化网络客户端失败: {e}"))?;
 
@@ -1099,6 +1099,11 @@ pub fn delete_skin(
     };
     let _ = app.emit("capsule://skins-updated", ());
     Ok(payload)
+}
+
+#[tauri::command]
+pub fn show_pet_context_menu(app: AppHandle) -> Result<(), String> {
+    crate::show_pet_context_menu(&app)
 }
 
 #[tauri::command]

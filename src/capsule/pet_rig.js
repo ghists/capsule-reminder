@@ -140,6 +140,9 @@ export function createPetRigEngine({ canvasEl, convertFileSrc }) {
   let pawsMeta = null;
   let showPaws = false;
   let showDesk = false;
+  let baseShowDesk = false;
+  let showKeyBubbles = true;
+  let forceSleepUntil = 0;
 
   let visible = false;
   let rafId = null;
@@ -217,6 +220,8 @@ export function createPetRigEngine({ canvasEl, convertFileSrc }) {
 
   const hearts = [];
   const zzzParticles = [];
+  const bubbles = [];
+  const mouseBadges = [];
   let lastZzzAt = 0;
 
   function getKeyRectInKbLocal(key) {
@@ -287,7 +292,14 @@ export function createPetRigEngine({ canvasEl, convertFileSrc }) {
         }
       : null;
     showPaws = Boolean(rigData.showPaws && rigData.paws);
-    showDesk = wantDesk;
+    baseShowDesk = wantDesk;
+    showDesk =
+      typeof layoutOpts?.userShowDesk === "boolean"
+        ? baseShowDesk && layoutOpts.userShowDesk
+        : baseShowDesk;
+    if (typeof layoutOpts?.showKeyBubbles === "boolean") {
+      showKeyBubbles = layoutOpts.showKeyBubbles;
+    }
     pawsMeta = rigData.paws
       ? {
           leftShoulder: rigData.paws.leftShoulder,
@@ -360,10 +372,13 @@ export function createPetRigEngine({ canvasEl, convertFileSrc }) {
     pawsMeta = null;
     showPaws = false;
     showDesk = false;
+    baseShowDesk = false;
     keyPress.fill(0);
     keyHeld.fill(0);
     hearts.length = 0;
     zzzParticles.length = 0;
+    bubbles.length = 0;
+    mouseBadges.length = 0;
     if (ctx && canvasEl) {
       ctx.clearRect(0, 0, canvasEl.width, canvasEl.height);
     }
@@ -458,6 +473,187 @@ export function createPetRigEngine({ canvasEl, convertFileSrc }) {
     spawnHeart(headPivot.x, bounds.y + 70);
   }
 
+  function setRuntimeOptions(opts = {}) {
+    if (typeof opts.showKeyBubbles === "boolean") {
+      showKeyBubbles = opts.showKeyBubbles;
+      if (!showKeyBubbles) {
+        bubbles.length = 0;
+        mouseBadges.length = 0;
+      }
+    }
+    if (typeof opts.showDesk === "boolean") {
+      showDesk = baseShowDesk && opts.showDesk;
+    }
+  }
+
+  function triggerEmote(emote) {
+    const now = performance.now();
+    if (emote === "sleep") {
+      forceSleepUntil = now + 45000;
+      petEnergy = 0;
+      sleepAmount = Math.max(sleepAmount, 0.55);
+      lastZzzAt = 0;
+    } else if (emote === "wake") {
+      forceSleepUntil = 0;
+      lastActivityAt = now;
+      sleepAmount = 0;
+      earTwitchL = 0.9;
+      earTwitchR = 0.9;
+    } else {
+      forceSleepUntil = 0;
+      triggerHappyBurst(0.95);
+    }
+  }
+
+  function spawnKeyBubble(slotIdx, now) {
+    if (!showKeyBubbles) return;
+    const key = KEYBOARD_65_KEYS[slotIdx];
+    if (!key) return;
+    const pt = showDesk
+      ? getKeyStageCenter(slotIdx)
+      : { x: STAGE_W * 0.5 + (Math.random() - 0.5) * 140, y: STAGE_H * 0.68 };
+    const isSpace = key.id === "space";
+    const label = isSpace ? "" : key.id === "enter" ? "Enter" : key.id === "bksp" ? "Bksp" : key.label;
+    bubbles.push({
+      x: Math.max(28, Math.min(STAGE_W - 28, pt.x + (Math.random() - 0.5) * 16)),
+      y: pt.y - 14,
+      vx: (Math.random() - 0.5) * 26,
+      vy: -68 - Math.random() * 24,
+      rot: (Math.random() - 0.5) * 0.16,
+      label,
+      isSpace,
+      createdAt: now,
+      lifetime: 860,
+    });
+    if (bubbles.length > 8) {
+      bubbles.shift();
+    }
+  }
+
+  function spawnMouseBadge(label, color, now) {
+    if (!showKeyBubbles) return;
+    const bx = showDesk ? MOUSE_BASE_X + mouseOx : 84;
+    const by = showDesk ? MOUSE_BASE_Y + mouseOy - 28 : STAGE_H * 0.66;
+    mouseBadges.push({
+      x: Math.max(26, Math.min(STAGE_W - 26, bx)),
+      y: by,
+      label,
+      color,
+      createdAt: now,
+      lifetime: 760,
+    });
+    if (mouseBadges.length > 4) {
+      mouseBadges.shift();
+    }
+  }
+
+  function drawKeyBubbles(now) {
+    if (!showKeyBubbles || bubbles.length === 0) return;
+    for (const b of bubbles) {
+      const age = now - b.createdAt;
+      const t = Math.min(1, age / b.lifetime);
+      let scale = 1;
+      if (t < 0.11) {
+        scale = 0.62 + Math.sin((t / 0.11) * Math.PI * 0.65) * 0.44;
+      } else if (t > 0.76) {
+        scale = 1 - ((t - 0.76) / 0.24) * 0.1;
+      }
+      const alpha = t < 0.72 ? 1 : Math.max(0, 1 - (t - 0.72) / 0.28);
+
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.translate(b.x, b.y);
+      ctx.rotate(b.rot);
+      ctx.scale(scale, scale);
+
+      ctx.font = '700 12px "Segoe UI", system-ui, sans-serif';
+      const textW = ctx.measureText(b.label).width;
+      const boxW = b.isSpace ? 42 : Math.max(24, textW + 13);
+      const boxH = 24;
+      const bx = -boxW * 0.5;
+      const by = -boxH * 0.5;
+
+      // 立体键帽底部投影与侧壁（参考 KuroCat 经典 3D 键帽气泡风格）
+      ctx.fillStyle = "rgba(18, 20, 26, 0.18)";
+      roundRectPath(ctx, bx, by + 3.4, boxW, boxH, 5.5);
+      ctx.fill();
+
+      ctx.fillStyle = "#c8cac6";
+      roundRectPath(ctx, bx, by + 2.2, boxW, boxH, 5.5);
+      ctx.fill();
+
+      ctx.fillStyle = "#ffffff";
+      ctx.strokeStyle = "rgba(38, 40, 46, 0.42)";
+      ctx.lineWidth = 1.05;
+      roundRectPath(ctx, bx, by, boxW, boxH - 1.3, 5.5);
+      ctx.fill();
+      ctx.stroke();
+
+      if (b.isSpace) {
+        ctx.strokeStyle = "#222429";
+        ctx.lineWidth = 1.55;
+        ctx.lineCap = "round";
+        ctx.lineJoin = "round";
+        ctx.beginPath();
+        ctx.moveTo(-9, -1);
+        ctx.lineTo(-9, 2.0);
+        ctx.lineTo(9, 2.0);
+        ctx.lineTo(9, -1);
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = "#1e2025";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(b.label, 0, -0.5);
+      }
+      ctx.restore();
+    }
+  }
+
+  function drawMouseBadges(now) {
+    if (!showKeyBubbles || mouseBadges.length === 0) return;
+    for (let i = 0; i < mouseBadges.length; i++) {
+      const b = mouseBadges[i];
+      const t = Math.min(1, (now - b.createdAt) / b.lifetime);
+      let scale = 1;
+      if (t < 0.14) {
+        scale = 0.65 + Math.sin((t / 0.14) * Math.PI * 0.65) * 0.42;
+      } else if (t > 0.72) {
+        scale = 1 - ((t - 0.72) / 0.28) * 0.12;
+      }
+      const alpha = t < 0.68 ? 1 : Math.max(0, 1 - (t - 0.68) / 0.32);
+      const liftY = t * 18 + (mouseBadges.length - 1 - i) * 19;
+
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.translate(b.x, b.y - liftY);
+      ctx.scale(scale, scale);
+
+      const boxW = 34;
+      const boxH = 19;
+      const bx = -boxW * 0.5;
+      const by = -boxH * 0.5;
+
+      ctx.fillStyle = "#22242a";
+      roundRectPath(ctx, bx, by + 1.6, boxW, boxH, 5);
+      ctx.fill();
+
+      ctx.fillStyle = b.color;
+      ctx.strokeStyle = "rgba(20, 22, 28, 0.45)";
+      ctx.lineWidth = 1.0;
+      roundRectPath(ctx, bx, by, boxW, boxH - 1.0, 5);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.font = '800 9.5px "Segoe UI", system-ui, sans-serif';
+      ctx.fillStyle = b.label === "RMB" ? "#ffffff" : "#14161a";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(b.label, 0, -0.3);
+      ctx.restore();
+    }
+  }
+
   function onInputPulse(pulse) {
     if (!pulse || !visible) return;
     const now = performance.now();
@@ -475,12 +671,19 @@ export function createPetRigEngine({ canvasEl, convertFileSrc }) {
 
     const prevL = mouseLeftDown;
     const prevR = mouseRightDown;
+    const prevM = mouseMiddleDown;
     mouseLeftDown = Boolean(pulse.mouse_left);
     mouseRightDown = Boolean(pulse.mouse_right);
     mouseMiddleDown = Boolean(pulse.mouse_middle);
 
+    const accent = getAccentColor();
+    if (mouseLeftDown && !prevL) spawnMouseBadge("LMB", accent, now);
+    if (mouseRightDown && !prevR) spawnMouseBadge("RMB", "#fb7185", now);
+    if (mouseMiddleDown && !prevM) spawnMouseBadge("MMB", "#fbbf24", now);
+
     const mouseActive = Boolean(pulse.mouse_moved || pulse.mouse_tap || mouseLeftDown || mouseRightDown || mouseMiddleDown);
     if (mouseActive) {
+      forceSleepUntil = 0;
       lastMouseActiveAt = now;
       lastActivityAt = now;
     }
@@ -496,8 +699,12 @@ export function createPetRigEngine({ canvasEl, convertFileSrc }) {
     }
 
     const tappedSlots = Array.isArray(pulse.tapped_slots) ? pulse.tapped_slots : [];
+    for (const s of tappedSlots) {
+      spawnKeyBubble(s, now);
+    }
     const hadKeyTap = tappedSlots.length > 0 || Boolean(pulse.left_tap || pulse.right_tap);
     if (hadKeyTap || pulse.mouse_tap) {
+      forceSleepUntil = 0;
       lastActivityAt = now;
       lastTapAt = now;
     }
@@ -932,8 +1139,9 @@ export function createPetRigEngine({ canvasEl, convertFileSrc }) {
 
     // 1. 视线、歪头、摸头与打盹平滑插值
     const idleSecs = (now - lastActivityAt) / 1000;
-    const targetSleep = !isHovering && !isDragging && idleSecs > 75 ? 1 : 0;
-    sleepAmount += (targetSleep - sleepAmount) * Math.min(1, dt * (targetSleep > 0 ? 0.8 : 6.0));
+    const forcedSleep = forceSleepUntil > now;
+    const targetSleep = forcedSleep || (!isHovering && !isDragging && idleSecs > 75) ? 1 : 0;
+    sleepAmount += (targetSleep - sleepAmount) * Math.min(1, dt * (targetSleep > 0 ? (forcedSleep ? 3.2 : 0.8) : 6.0));
 
     if (!isHovering) {
       petEnergy = Math.max(0, petEnergy - dt * 0.58);
@@ -1034,6 +1242,16 @@ export function createPetRigEngine({ canvasEl, convertFileSrc }) {
       z.y -= 48 * dt;
       z.life -= dt * 0.45;
       if (z.life <= 0) zzzParticles.splice(i, 1);
+    }
+    for (let i = bubbles.length - 1; i >= 0; i--) {
+      const b = bubbles[i];
+      b.x += b.vx * dt;
+      b.y += b.vy * dt;
+      b.vy *= Math.pow(0.28, dt);
+      if (now - b.createdAt >= b.lifetime) bubbles.splice(i, 1);
+    }
+    for (let i = mouseBadges.length - 1; i >= 0; i--) {
+      if (now - mouseBadges[i].createdAt >= mouseBadges[i].lifetime) mouseBadges.splice(i, 1);
     }
 
     // 6. 开始渲染到纯透明 Canvas
@@ -1292,6 +1510,25 @@ export function createPetRigEngine({ canvasEl, convertFileSrc }) {
     }
 
     ctx.restore(); // end rig space
+
+    // Layer 3：打字立体键帽气泡与鼠标点击角标（始终绘制在最上层，绝不被猫咪或键盘遮挡）
+    if (showKeyBubbles && !isDragging && (bubbles.length > 0 || mouseBadges.length > 0)) {
+      if (!showDesk) {
+        const uniformScale = Math.min((cssW * 0.94) / STAGE_W, (cssH * 0.94) / STAGE_H);
+        const offsetX = (cssW - STAGE_W * uniformScale) * 0.5;
+        const offsetY = (cssH - STAGE_H * uniformScale) * 0.5;
+        ctx.save();
+        ctx.translate(offsetX, offsetY);
+        ctx.scale(uniformScale, uniformScale);
+        drawKeyBubbles(now);
+        drawMouseBadges(now);
+        ctx.restore();
+      } else {
+        drawKeyBubbles(now);
+        drawMouseBadges(now);
+      }
+    }
+
     ctx.restore(); // end viewport space
     rafId = requestAnimationFrame(tick);
   }
@@ -1302,6 +1539,8 @@ export function createPetRigEngine({ canvasEl, convertFileSrc }) {
     hasRig,
     setVisible,
     setDragging,
+    setRuntimeOptions,
+    triggerEmote,
     onPointerHover,
     onPointerPet,
     onInputPulse,
@@ -1311,6 +1550,9 @@ export function createPetRigEngine({ canvasEl, convertFileSrc }) {
       loadedLayers: layers.filter((l) => l.img.complete && l.img.naturalWidth > 0).length,
       isRunning: rafId !== null,
       hasDesk: showDesk,
+      showKeyBubbles,
+      bubbleCount: bubbles.length,
+      mouseBadgeCount: mouseBadges.length,
       petEnergy,
       lastTapAt,
       leftPawActive: leftPaw.active,
