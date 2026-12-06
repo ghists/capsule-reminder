@@ -1405,6 +1405,22 @@ async function refreshParseStats() {
 }
 
 // 皮肤管理
+const SKIN_REPO_URL = "https://github.com/ghists/capsule-reminder-skins";
+const skinUrlInputEl = document.getElementById("skin-url-input");
+const skinInstallFeedbackEl = document.getElementById("skin-install-feedback");
+const btnImportSkinZipEl = document.getElementById("btn-import-skin-zip");
+const btnInstallSkinUrlEl = document.getElementById("btn-install-skin-url");
+
+function setSkinInstallFeedback(msg, tone = "") {
+  if (!skinInstallFeedbackEl) return;
+  skinInstallFeedbackEl.textContent = msg || "";
+  if (tone) {
+    skinInstallFeedbackEl.dataset.tone = tone;
+  } else {
+    skinInstallFeedbackEl.removeAttribute("data-tone");
+  }
+}
+
 async function refreshSkins() {
   try {
     const [skins, active] = await Promise.all([
@@ -1417,14 +1433,43 @@ async function refreshSkins() {
     for (const s of skins) {
       const card = document.createElement("div");
       card.className = s.id === activeId ? "skin-card is-active" : "skin-card";
+      card.dataset.skinId = s.id;
+
+      const head = document.createElement("div");
+      head.className = "skin-card-head";
 
       const title = document.createElement("div");
       title.className = "skin-card-title";
       title.textContent = s.name;
+      head.appendChild(title);
+
+      if (s.idle_mode === "pet") {
+        const badge = document.createElement("span");
+        badge.className = "skin-card-badge";
+        badge.textContent = "桌宠皮肤";
+        head.appendChild(badge);
+      } else if (s.is_builtin) {
+        const badge = document.createElement("span");
+        badge.className = "skin-card-badge is-builtin";
+        badge.textContent = "内置";
+        head.appendChild(badge);
+      }
 
       const meta = document.createElement("div");
       meta.className = "skin-card-meta";
-      meta.textContent = `ID: ${s.id} · v${s.version}${s.is_builtin ? " · 内置" : ""}`;
+      meta.textContent = `ID: ${s.id} · v${s.version}`;
+
+      card.append(head);
+      if (s.description) {
+        const desc = document.createElement("div");
+        desc.className = "skin-card-desc";
+        desc.textContent = s.description;
+        card.appendChild(desc);
+      }
+      card.appendChild(meta);
+
+      const actions = document.createElement("div");
+      actions.className = "skin-card-actions";
 
       const btn = document.createElement("button");
       btn.type = "button";
@@ -1448,8 +1493,32 @@ async function refreshSkins() {
           setFooterStatus(`切换皮肤失败：${err}`, "error");
         }
       });
+      actions.appendChild(btn);
 
-      card.append(title, meta, btn);
+      if (!s.is_builtin) {
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "btn-danger-mini";
+        delBtn.textContent = "卸载";
+        delBtn.addEventListener("click", async () => {
+          try {
+            const payload = await invoke("delete_skin", { skinId: s.id });
+            applySkinPayload(payload);
+            if (savedConfig) {
+              savedConfig.ui.active_skin = payload?.manifest?.id || "default";
+            }
+            setSkinInstallFeedback(`已卸载皮肤「${s.name}」`, "ok");
+            setFooterStatus(`已卸载皮肤：${s.name}`, "ok");
+            await refreshSkins();
+          } catch (err) {
+            setSkinInstallFeedback(`卸载失败：${err}`, "error");
+            setFooterStatus(`卸载皮肤失败：${err}`, "error");
+          }
+        });
+        actions.appendChild(delBtn);
+      }
+
+      card.appendChild(actions);
       skinListEl.appendChild(card);
     }
   } catch (err) {
@@ -1460,6 +1529,62 @@ async function refreshSkins() {
 document.getElementById("btn-refresh-skins").addEventListener("click", refreshSkins);
 document.getElementById("btn-open-skins-dir").addEventListener("click", () => {
   invoke("open_skins_dir").catch((err) => setFooterStatus(String(err), "error"));
+});
+document.getElementById("btn-open-skin-repo")?.addEventListener("click", () => {
+  invoke("open_provenance_url", { url: SKIN_REPO_URL }).catch((err) =>
+    setFooterStatus(`打开皮肤仓库失败：${err}`, "error"),
+  );
+});
+
+btnImportSkinZipEl?.addEventListener("click", async () => {
+  btnImportSkinZipEl.disabled = true;
+  setSkinInstallFeedback("正在导入皮肤压缩包...");
+  try {
+    const summary = await invoke("import_skin_zip", { path: null, activate: true });
+    if (!summary) {
+      setSkinInstallFeedback("");
+      return;
+    }
+    const modeTag = summary.idle_mode === "pet" ? "桌宠皮肤" : "主题皮肤";
+    setSkinInstallFeedback(`已安装并启用${modeTag}「${summary.name}」`, "ok");
+    setFooterStatus(`已安装并启用皮肤：${summary.name}`, "ok");
+    const active = await invoke("get_active_skin");
+    applySkinPayload(active);
+    if (savedConfig) savedConfig.ui.active_skin = active?.manifest?.id || summary.id;
+    await refreshSkins();
+  } catch (err) {
+    setSkinInstallFeedback(`导入失败：${err}`, "error");
+    setFooterStatus(`导入皮肤包失败：${err}`, "error");
+  } finally {
+    btnImportSkinZipEl.disabled = false;
+  }
+});
+
+btnInstallSkinUrlEl?.addEventListener("click", async () => {
+  const url = String(skinUrlInputEl?.value || "").trim();
+  if (!url) {
+    setSkinInstallFeedback("请先粘贴 .zip 皮肤包下载链接", "error");
+    skinUrlInputEl?.focus();
+    return;
+  }
+  btnInstallSkinUrlEl.disabled = true;
+  setSkinInstallFeedback("正在从远程链接下载并校验皮肤包...");
+  try {
+    const summary = await invoke("install_skin_from_url", { url, activate: true });
+    const modeTag = summary.idle_mode === "pet" ? "桌宠皮肤" : "主题皮肤";
+    if (skinUrlInputEl) skinUrlInputEl.value = "";
+    setSkinInstallFeedback(`已下载并启用${modeTag}「${summary.name}」`, "ok");
+    setFooterStatus(`已安装并启用皮肤：${summary.name}`, "ok");
+    const active = await invoke("get_active_skin");
+    applySkinPayload(active);
+    if (savedConfig) savedConfig.ui.active_skin = active?.manifest?.id || summary.id;
+    await refreshSkins();
+  } catch (err) {
+    setSkinInstallFeedback(`下载安装失败：${err}`, "error");
+    setFooterStatus(`远程安装皮肤失败：${err}`, "error");
+  } finally {
+    btnInstallSkinUrlEl.disabled = false;
+  }
 });
 
 // 打开数据目录
@@ -2643,7 +2768,7 @@ async function refreshAboutDiagnostics() {
       : "未检测到中文 OCR 语言包";
     const extVer = diag?.companion_extension?.version || "0.2.4";
     sumEl.innerHTML = [
-      `<div><b>版本与系统：</b>v${escapeHtml(diag?.version || "1.0.0")} · ${escapeHtml(diag?.os || "windows")} (${escapeHtml(diag?.arch || "x64")})</div>`,
+      `<div><b>版本与系统：</b>v${escapeHtml(diag?.version || "1.1.0")} · ${escapeHtml(diag?.os || "windows")} (${escapeHtml(diag?.arch || "x64")})</div>`,
       `<div><b>全局热键：</b>${escapeHtml(hkText)}</div>`,
       `<div><b>离线 OCR：</b>${escapeHtml(ocrText)}</div>`,
       `<div><b>任务概况：</b>总计 ${diag?.task_total ?? 0} 条（启用 ${diag?.task_active ?? 0} / 待确认 ${diag?.task_pending ?? 0}）</div>`,
@@ -2753,6 +2878,10 @@ async function init() {
 
   await listen("capsule://skin-changed", (event) => {
     applySkinPayload(event.payload);
+    refreshSkins();
+  });
+
+  await listen("capsule://skins-updated", () => {
     refreshSkins();
   });
 

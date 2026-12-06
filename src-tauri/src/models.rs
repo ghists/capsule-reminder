@@ -654,6 +654,16 @@ pub struct ParseStats {
 pub struct SkinLayout {
     pub edge_width: String,
     pub capsule_radius: String,
+    /// 贴边待机形态："pill"（默认极简侧边条）| "pet"（可选外挂桌宠精灵）
+    pub idle_mode: String,
+    /// 桌宠待机态逻辑宽度（px，自动钳位 48..=220）
+    pub idle_width: f64,
+    /// 桌宠待机态逻辑高度（px，自动钳位 48..=240）
+    pub idle_height: f64,
+    /// 桌宠展开胶囊的触发方式："click"（点击展开，防误触）| "hover"（悬停展开）
+    pub pet_trigger: String,
+    /// 贴靠屏幕左侧时是否自动水平翻转桌宠朝向
+    pub pet_flip_on_left: bool,
 }
 
 impl Default for SkinLayout {
@@ -661,7 +671,32 @@ impl Default for SkinLayout {
         Self {
             edge_width: "4px".to_string(),
             capsule_radius: "16px".to_string(),
+            idle_mode: "pill".to_string(),
+            idle_width: 96.0,
+            idle_height: 112.0,
+            pet_trigger: "click".to_string(),
+            pet_flip_on_left: true,
         }
+    }
+}
+
+impl SkinLayout {
+    pub fn is_pet_mode(&self) -> bool {
+        self.idle_mode.eq_ignore_ascii_case("pet")
+    }
+
+    pub fn normalized_idle_size(&self) -> (f64, f64) {
+        let w = if self.idle_width.is_finite() {
+            self.idle_width.clamp(48.0, 220.0)
+        } else {
+            96.0
+        };
+        let h = if self.idle_height.is_finite() {
+            self.idle_height.clamp(48.0, 240.0)
+        } else {
+            112.0
+        };
+        (w, h)
     }
 }
 
@@ -672,6 +707,11 @@ pub struct SkinAssets {
     pub avatar_idle: String,
     pub avatar_alert: String,
     pub avatar_suggest: String,
+    pub pet_idle: String,
+    pub pet_hover: String,
+    pub pet_drag: String,
+    pub pet_alert: String,
+    pub pet_suggest: String,
     pub sound_notify: String,
     pub sound_launch: String,
     pub sound_suggest: String,
@@ -685,6 +725,10 @@ pub struct SkinManifest {
     #[serde(default = "default_skin_version")]
     pub version: String,
     #[serde(default)]
+    pub author: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
     pub layout: SkinLayout,
     #[serde(default)]
     pub assets: SkinAssets,
@@ -694,6 +738,10 @@ fn default_skin_version() -> String {
     "1.0.0".to_string()
 }
 
+fn default_skin_idle_mode() -> String {
+    "pill".to_string()
+}
+
 /// 皮肤列表摘要项
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SkinSummary {
@@ -701,6 +749,10 @@ pub struct SkinSummary {
     pub name: String,
     pub version: String,
     pub is_builtin: bool,
+    #[serde(default = "default_skin_idle_mode")]
+    pub idle_mode: String,
+    #[serde(default)]
+    pub description: String,
 }
 
 /// 已解析为规范本地路径的皮肤媒体资源（供前端通过 convertFileSrc 加载）
@@ -710,6 +762,11 @@ pub struct SkinResolvedAssets {
     pub avatar_idle: String,
     pub avatar_alert: String,
     pub avatar_suggest: String,
+    pub pet_idle: String,
+    pub pet_hover: String,
+    pub pet_drag: String,
+    pub pet_alert: String,
+    pub pet_suggest: String,
     pub sound_notify: String,
     pub sound_launch: String,
     pub sound_suggest: String,

@@ -417,14 +417,69 @@ body {
   border-color: var(--accent-color);
 }
 
+.skin-install-card {
+  margin-bottom: 12px;
+}
+
+.skin-url-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.skin-url-row input {
+  flex: 1;
+  min-width: 0;
+}
+
+.skin-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
 .skin-card-title {
   font-weight: 600;
   color: var(--text-primary);
 }
 
+.skin-card-badge {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent-color) 18%, transparent);
+  color: var(--accent-color);
+  white-space: nowrap;
+}
+
+.skin-card-badge.is-builtin {
+  background: var(--surface-hover, color-mix(in srgb, var(--text-primary) 10%, transparent));
+  color: var(--text-secondary);
+}
+
+.skin-card-desc {
+  font-size: 11px;
+  color: var(--text-secondary);
+  line-height: 1.4;
+}
+
 .skin-card-meta {
   font-size: 11px;
   color: var(--text-secondary);
+}
+
+.skin-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: auto;
+}
+
+.skin-card-actions > .btn-primary,
+.skin-card-actions > .btn-ghost {
+  flex: 1;
 }
 
 .task-manage-list {

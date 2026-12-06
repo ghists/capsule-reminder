@@ -1,4 +1,4 @@
-// 皮肤头像插槽、主题 CSS 注入、音效播放与皮肤选择器
+// 皮肤头像插槽、外挂桌宠精灵、主题 CSS 注入、音效播放与皮肤选择器
 
 export function createSkinMediaController({
   elements,
@@ -10,8 +10,72 @@ export function createSkinMediaController({
   showExpandStatus,
   focusInput,
 }) {
-  const { avatarSlotEl, skinAudioEl, skinStyleEl, skinListEl } = elements;
+  const { capsuleEl, petDockEl, petSpriteEl, avatarSlotEl, skinAudioEl, skinStyleEl, skinListEl } =
+    elements;
   let currentSkin = null;
+  let currentPetPose = "idle";
+
+  function isPetMode() {
+    return Boolean(
+      currentSkin?.manifest?.layout?.idle_mode === "pet" && currentSkin?.assets?.pet_idle,
+    );
+  }
+
+  function getPetTrigger() {
+    return currentSkin?.manifest?.layout?.pet_trigger === "hover" ? "hover" : "click";
+  }
+
+  function renderPetSprite(poseOverride = null) {
+    if (!capsuleEl || !petDockEl || !petSpriteEl) return;
+
+    if (!isPetMode()) {
+      capsuleEl.dataset.idleMode = "pill";
+      capsuleEl.dataset.petPose = "idle";
+      petDockEl.hidden = true;
+      petSpriteEl.removeAttribute("src");
+      return;
+    }
+
+    const layout = currentSkin?.manifest?.layout || {};
+    const assets = currentSkin?.assets || {};
+    const pose = poseOverride || currentPetPose || "idle";
+    currentPetPose = pose;
+
+    capsuleEl.dataset.idleMode = "pet";
+    capsuleEl.dataset.petFlip = layout.pet_flip_on_left === false ? "false" : "true";
+    capsuleEl.dataset.petPose = pose;
+    petDockEl.title =
+      getPetTrigger() === "hover"
+        ? "悬停或点击展开提醒胶囊，按住可拖动贴边位置"
+        : "点击展开提醒胶囊，按住可拖动贴边位置";
+
+    let path = assets.pet_idle || "";
+    if (pose === "drag") {
+      path = assets.pet_drag || assets.pet_hover || assets.pet_idle || "";
+    } else if (pose === "hover") {
+      path = assets.pet_hover || assets.pet_idle || "";
+    } else if (pose === "alert") {
+      path = assets.pet_alert || assets.pet_hover || assets.pet_idle || "";
+    } else if (pose === "suggest") {
+      path = assets.pet_suggest || assets.pet_hover || assets.pet_idle || "";
+    }
+
+    if (!path) {
+      petDockEl.hidden = true;
+      return;
+    }
+
+    const src = convertFileSrc(path);
+    if (petSpriteEl.src !== src) {
+      petSpriteEl.src = src;
+    }
+    petDockEl.hidden = false;
+  }
+
+  function setPetPose(pose = "idle") {
+    currentPetPose = pose;
+    renderPetSprite(pose);
+  }
 
   function renderSkinAvatar(state) {
     const assets = currentSkin?.assets;
@@ -23,9 +87,9 @@ export function createSkinMediaController({
 
     let path = "";
     if (state === "alert") {
-      path = assets.avatar_alert || assets.avatar_idle || "";
+      path = assets.avatar_alert || assets.pet_alert || assets.avatar_idle || "";
     } else if (state === "suggest") {
-      path = assets.avatar_suggest || "";
+      path = assets.avatar_suggest || assets.pet_suggest || "";
     } else if (state === "expand") {
       path = assets.avatar_idle || "";
     }
@@ -51,6 +115,7 @@ export function createSkinMediaController({
 
   function applySkinPayload(payload) {
     currentSkin = payload;
+    currentPetPose = "idle";
     skinStyleEl.textContent = payload?.theme_css || "";
     const rootStyle = document.documentElement.style;
     if (payload?.manifest?.layout?.edge_width) {
@@ -59,6 +124,7 @@ export function createSkinMediaController({
     if (payload?.manifest?.layout?.capsule_radius) {
       rootStyle.setProperty("--capsule-radius", payload.manifest.layout.capsule_radius);
     }
+    renderPetSprite("idle");
     renderSkinAvatar(getCurrentState());
   }
 
@@ -140,7 +206,7 @@ export function createSkinMediaController({
 
         const info = document.createElement("span");
         info.className = "task-title";
-        info.textContent = `${s.name} (${s.id})`;
+        info.textContent = `${s.name}${s.idle_mode === "pet" ? " [桌宠]" : ""} (${s.id})`;
 
         const btn = document.createElement("button");
         btn.type = "button";
@@ -170,6 +236,10 @@ export function createSkinMediaController({
 
   return {
     getCurrentSkin: () => currentSkin,
+    isPetMode,
+    getPetTrigger,
+    setPetPose,
+    renderPetSprite,
     renderSkinAvatar,
     applySkinPayload,
     playCueSound,

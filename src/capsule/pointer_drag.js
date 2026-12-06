@@ -12,6 +12,8 @@ export function setupPointerDrag({
   setSuppressClickUntil,
   onConfigUpdated,
   scheduleLeaveCollapse,
+  onDragStart,
+  onDragEnd,
 }) {
   let active = false;
   let started = false;
@@ -29,7 +31,7 @@ export function setupPointerDrag({
     if (!(target instanceof Element)) return;
 
     if (getCurrentState() === "idle") {
-      if (!target.closest("#edge-pill, #capsule")) return;
+      if (!target.closest("#edge-pill, #pet-dock, #capsule")) return;
     } else {
       const onHandle = Boolean(target.closest("#drag-handle"));
       if (!onHandle) {
@@ -61,6 +63,7 @@ export function setupPointerDrag({
       started = true;
       setDragging(true);
       capsuleEl.dataset.dragging = "true";
+      onDragStart?.();
       clearTimers();
       try {
         captureEl?.setPointerCapture(pointerId);
@@ -98,6 +101,7 @@ export function setupPointerDrag({
     setSuppressClickUntil(Date.now() + 260);
     setDragging(false);
     delete capsuleEl.dataset.dragging;
+    onDragEnd?.();
     try {
       captureEl?.releasePointerCapture(e.pointerId);
     } catch {

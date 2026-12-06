@@ -909,6 +909,198 @@ pub fn set_active_skin(app: AppHandle, skin_id: String) -> Result<SkinPayload, S
     crate::apply_skin_by_id(&app, &skin_id)
 }
 
+/// 规范化外部皮肤下载链接（仅允许 https://，兼容将 GitHub /blob/ 链接自动转为 raw 直链）
+fn normalize_skin_download_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("请输入皮肤压缩包下载链接（https://...zip）".to_string());
+    }
+    if trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("皮肤下载链接包含非法空白或控制字符".to_string());
+    }
+    if !trimmed.to_ascii_lowercase().starts_with("https://") {
+        return Err("出于安全考虑，仅支持 https:// 开头的皮肤下载链接".to_string());
+    }
+    let after_scheme = &trimmed[8..];
+    let host_part = after_scheme.split('/').next().unwrap_or("");
+    if host_part.is_empty() || !host_part.contains('.') {
+        return Err("皮肤下载链接缺少合法域名".to_string());
+    }
+
+    // 便捷兼容：若用户复制了 GitHub 仓库的 /blob/<branch>/... 链接，自动转成 raw 直链
+    if let Some(rest) = trimmed.strip_prefix("https://github.com/") {
+        if let Some((repo_part, file_part)) = rest.split_once("/blob/") {
+            if !repo_part.is_empty() && !file_part.is_empty() {
+                return Ok(format!(
+                    "https://raw.githubusercontent.com/{repo_part}/{file_part}"
+                ));
+            }
+        }
+    }
+
+    Ok(trimmed.to_string())
+}
+
+#[tauri::command]
+pub async fn import_skin_zip(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    path: Option<String>,
+    activate: Option<bool>,
+) -> Result<Option<SkinSummary>, String> {
+    let zip_path = if let Some(explicit) = path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        std::path::PathBuf::from(explicit)
+    } else {
+        let app_clone = app.clone();
+        let picked = tauri::async_runtime::spawn_blocking(move || {
+            let mut builder = app_clone
+                .dialog()
+                .file()
+                .set_title("选择外部皮肤压缩包 (.zip)")
+                .add_filter("Capsule 皮肤包", &["zip"]);
+            if let Some(win) = app_clone.get_webview_window("settings") {
+                builder = builder.set_parent(&win);
+            }
+            builder.blocking_pick_file()
+        })
+        .await
+        .map_err(|e| format!("打开皮肤包选择框失败: {e}"))?;
+
+        let Some(fp) = picked else {
+            return Ok(None);
+        };
+        fp.into_path()
+            .map_err(|e| format!("解析皮肤包路径失败: {e}"))?
+    };
+
+    let data_dir = state.data_dir.clone();
+    let summary = tauri::async_runtime::spawn_blocking(move || {
+        crate::skin::import_skin_zip_from_path(&data_dir, &zip_path)
+    })
+    .await
+    .map_err(|e| format!("导入皮肤包任务异常: {e}"))??;
+
+    if activate.unwrap_or(true) {
+        let _ = crate::apply_skin_by_id(&app, &summary.id);
+    } else {
+        let _ = crate::rebuild_tray_menu(&app);
+    }
+    let _ = app.emit("capsule://skins-updated", ());
+    Ok(Some(summary))
+}
+
+#[tauri::command]
+pub async fn install_skin_from_url(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    url: String,
+    activate: Option<bool>,
+) -> Result<SkinSummary, String> {
+    const MAX_DOWNLOAD_BYTES: usize = 30 * 1024 * 1024;
+    let download_url = normalize_skin_download_url(&url)?;
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(45))
+        .user_agent("Capsule-Reminder/1.1.0")
+        .build()
+        .map_err(|e| format!("初始化网络客户端失败: {e}"))?;
+
+    let mut resp = client
+        .get(&download_url)
+        .send()
+        .await
+        .map_err(|e| format!("下载皮肤包失败，请检查网络或代理设置: {e}"))?;
+
+    if !resp.status().is_success() {
+        return Err(format!("下载皮肤包失败（HTTP {}）", resp.status().as_u16()));
+    }
+
+    if let Some(len) = resp.content_length() {
+        if len > MAX_DOWNLOAD_BYTES as u64 {
+            return Err("远程皮肤包体积超过 30 MB 上限，拒绝下载".to_string());
+        }
+    }
+
+    let tmp_path = std::env::temp_dir().join(format!(
+        "capsule_skin_dl_{}.zip",
+        uuid::Uuid::new_v4()
+    ));
+
+    let download_res: Result<(), String> = async {
+        let mut buf: Vec<u8> = Vec::new();
+        while let Some(chunk) = resp
+            .chunk()
+            .await
+            .map_err(|e| format!("读取皮肤包数据流失败: {e}"))?
+        {
+            if buf.len().saturating_add(chunk.len()) > MAX_DOWNLOAD_BYTES {
+                return Err("远程皮肤包体积超过 30 MB 上限，已中止下载".to_string());
+            }
+            buf.extend_from_slice(&chunk);
+        }
+        if buf.is_empty() {
+            return Err("下载到的皮肤包内容为空".to_string());
+        }
+        std::fs::write(&tmp_path, &buf).map_err(|e| format!("写入临时皮肤包失败: {e}"))
+    }
+    .await;
+
+    if let Err(err) = download_res {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+
+    let data_dir = state.data_dir.clone();
+    let tmp_for_import = tmp_path.clone();
+    let import_res = tauri::async_runtime::spawn_blocking(move || {
+        crate::skin::import_skin_zip_from_path(&data_dir, &tmp_for_import)
+    })
+    .await
+    .map_err(|e| format!("导入皮肤包任务异常: {e}"))?;
+
+    let _ = std::fs::remove_file(&tmp_path);
+    let summary = import_res?;
+
+    if activate.unwrap_or(true) {
+        let _ = crate::apply_skin_by_id(&app, &summary.id);
+    } else {
+        let _ = crate::rebuild_tray_menu(&app);
+    }
+    let _ = app.emit("capsule://skins-updated", ());
+    Ok(summary)
+}
+
+#[tauri::command]
+pub fn delete_skin(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    skin_id: String,
+) -> Result<SkinPayload, String> {
+    let target_id = skin_id.trim().to_string();
+    crate::skin::delete_skin(&state.data_dir, &target_id)?;
+
+    let active_id = state
+        .config
+        .read()
+        .map_err(|_| "读取配置锁失败".to_string())?
+        .ui
+        .active_skin
+        .clone();
+
+    let payload = if active_id == target_id {
+        crate::apply_skin_by_id(&app, "default")?
+    } else {
+        let _ = crate::rebuild_tray_menu(&app);
+        crate::skin::load_skin(&state.data_dir, &active_id)
+    };
+    let _ = app.emit("capsule://skins-updated", ());
+    Ok(payload)
+}
+
 #[tauri::command]
 pub async fn set_capsule_window_state(
     app: AppHandle,

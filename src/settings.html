@@ -290,12 +290,31 @@
           <section class="tab-panel" id="tab-skins" hidden>
             <header class="panel-header">
               <h1>皮肤管理</h1>
-              <p>切换内置或本地扩展皮肤，支持实时热切换；皮肤文件损坏时自动降级到默认皮肤。</p>
+              <p>切换内置侧边条或安装外部桌宠/主题皮肤包，支持实时热切换；皮肤文件损坏时自动降级到默认皮肤。</p>
             </header>
 
             <div class="toolbar-row">
-              <button type="button" class="btn-secondary" id="btn-refresh-skins">刷新皮肤列表</button>
+              <button type="button" class="btn-primary" id="btn-import-skin-zip">导入皮肤包 (.zip)</button>
+              <button type="button" class="btn-secondary" id="btn-open-skin-repo">GitHub 皮肤仓库</button>
+              <button type="button" class="btn-ghost" id="btn-refresh-skins">刷新列表</button>
               <button type="button" class="btn-ghost" id="btn-open-skins-dir">打开皮肤目录</button>
+            </div>
+
+            <div class="card form-grid skin-install-card">
+              <div class="field">
+                <span>从 GitHub / HTTPS 链接一键安装皮肤包 (.zip)</span>
+                <div class="skin-url-row">
+                  <input
+                    id="skin-url-input"
+                    type="url"
+                    placeholder="粘贴皮肤包 .zip 下载地址，例如 https://github.com/ghists/capsule-reminder-skins/releases/..."
+                    spellcheck="false"
+                  />
+                  <button type="button" class="btn-secondary" id="btn-install-skin-url">下载并安装</button>
+                </div>
+                <span class="field-hint">桌宠皮肤与主题包独立托管于外部仓库，不增加主程序体积；安装后可随时卸载或在皮肤目录自由替换立绘与提示音。</span>
+                <span class="inline-feedback" id="skin-install-feedback"></span>
+              </div>
             </div>
 
             <div class="skin-grid" id="settings-skin-list"></div>
@@ -1160,7 +1179,7 @@
               <div class="section-bar">
                 <div>
                   <span class="card-label">Capsule Reminder</span>
-                  <span class="value-pill" id="about-version-pill">v1.0.0</span>
+                  <span class="value-pill" id="about-version-pill">v1.1.0</span>
                 </div>
                 <button type="button" class="btn-ghost btn-xs" id="btn-refresh-diagnostics">刷新诊断</button>
               </div>

@@ -49,6 +49,8 @@ pub struct AppState {
     pub drag_offset: Arc<Mutex<Option<(f64, f64)>>>,
     pub drag_seq: Arc<AtomicU64>,
     pub window_mode: Arc<RwLock<String>>,
+    /// 当前激活皮肤的布局元数据（用于决定 idle 态是 8px 侧边条还是外挂桌宠尺寸）
+    pub active_skin_layout: Arc<RwLock<models::SkinLayout>>,
     pub parse_cache: Arc<Mutex<llm::ParseCache>>,
     pub parse_stats: Arc<Mutex<models::ParseStats>>,
     pub history: Arc<history::HistoryStore>,
@@ -374,7 +376,19 @@ pub fn apply_capsule_window_geometry_opts(
                 .unwrap_or(114.0 * scale)
                 .clamp(84.0 * scale, 300.0 * scale),
         ),
-        _ => (8.0, 96.0),
+        _ => {
+            let layout = state
+                .active_skin_layout
+                .read()
+                .map(|l| l.clone())
+                .unwrap_or_default();
+            if layout.is_pet_mode() {
+                let (pw, ph) = layout.normalized_idle_size();
+                (pw * scale, ph * scale)
+            } else {
+                (8.0, 96.0)
+            }
+        }
     };
 
     if let Some(mon) = monitor {
@@ -985,8 +999,23 @@ pub fn apply_skin_by_id(app: &AppHandle, skin_id: &str) -> Result<SkinPayload, S
         guard.clone()
     };
 
+    // 同步当前皮肤布局缓存（决定待机态窗口尺寸）
+    if let Ok(mut layout_guard) = state.active_skin_layout.write() {
+        *layout_guard = payload.manifest.layout.clone();
+    }
+
     if let Err(e) = storage::save_config(&state.data_dir, &updated_cfg) {
         eprintln!("[skin] 持久化当前皮肤配置失败: {e}");
+    }
+
+    // 若当前处于贴边待机态且非悬浮模式，立刻按新皮肤布局调整待机窗口尺寸（pill <-> pet 无缝切换）
+    let cur_mode = state
+        .window_mode
+        .read()
+        .map(|m| m.clone())
+        .unwrap_or_else(|_| "idle".to_string());
+    if cur_mode == "idle" && !updated_cfg.ui.floating_mode {
+        let _ = apply_capsule_window_geometry_opts(app, "idle", None, Some(false));
     }
 
     let _ = rebuild_tray_menu(app);
@@ -1048,6 +1077,8 @@ pub fn rebuild_tray_menu(app: &AppHandle) -> Result<(), String> {
         let item_id = format!("skin::{}", s.id);
         let label = if s.is_builtin {
             format!("{} (内置)", s.name)
+        } else if s.idle_mode == "pet" {
+            format!("{} [桌宠]", s.name)
         } else {
             s.name.clone()
         };
@@ -1462,6 +1493,9 @@ fn main() {
                 "idle"
             };
 
+            let initial_skin = skin::load_skin(&data_dir, &cfg.ui.active_skin);
+            let initial_skin_layout = initial_skin.manifest.layout.clone();
+
             app.manage(AppState {
                 data_dir,
                 config: Arc::new(RwLock::new(cfg)),
@@ -1470,6 +1504,7 @@ fn main() {
                 drag_offset: Arc::new(Mutex::new(None)),
                 drag_seq: Arc::new(AtomicU64::new(0)),
                 window_mode: Arc::new(RwLock::new(initial_mode.to_string())),
+                active_skin_layout: Arc::new(RwLock::new(initial_skin_layout)),
                 parse_cache: Arc::new(Mutex::new(loaded_cache)),
                 parse_stats: Arc::new(Mutex::new(models::ParseStats::default())),
                 history: Arc::new(history::HistoryStore::new()),
@@ -1540,6 +1575,9 @@ fn main() {
             commands::list_skins,
             commands::get_active_skin,
             commands::set_active_skin,
+            commands::import_skin_zip,
+            commands::install_skin_from_url,
+            commands::delete_skin,
             commands::set_capsule_window_state,
             commands::set_floating_mode,
             commands::set_click_through,

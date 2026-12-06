@@ -20,6 +20,9 @@ const convertFileSrc = (path) => tauriGlobal.core.convertFileSrc(path);
 
 const capsuleEl = document.getElementById("capsule");
 const edgePillEl = document.getElementById("edge-pill");
+const petDockEl = document.getElementById("pet-dock");
+const petSpriteEl = document.getElementById("pet-sprite");
+const petInboxBadgeEl = document.getElementById("pet-inbox-badge");
 const capsulePanelEl = document.getElementById("capsule-panel");
 const btnModeTasksEl = document.getElementById("btn-mode-tasks");
 const btnModeCountdownEl = document.getElementById("btn-mode-countdown");
@@ -369,6 +372,7 @@ async function enterState(nextState, options = {}) {
         showExpandStatus("");
         slashHintsEl.hidden = true;
       }
+      skinMediaCtrl?.setPetPose("idle");
       skinMediaCtrl?.renderSkinAvatar("idle");
       syncModeUi();
       try {
@@ -711,12 +715,19 @@ async function confirmPendingPreview() {
 }
 
 function syncEdgeNotificationDot() {
-  const hasInbox = cachedTasks.some((t) => t.status === "pending_confirm");
+  const pendingCount = cachedTasks.filter((t) => t.status === "pending_confirm").length;
+  const hasInbox = pendingCount > 0;
   const hasMissed = Boolean(missedDigestCtrl?.hasUnread?.());
-  capsuleEl.dataset.hasInbox = String(hasInbox || hasMissed);
+  const hasAny = hasInbox || hasMissed;
+  capsuleEl.dataset.hasInbox = String(hasAny);
   if (edgeInboxDotEl) {
-    edgeInboxDotEl.hidden = !(hasInbox || hasMissed);
+    edgeInboxDotEl.hidden = !hasAny;
     edgeInboxDotEl.classList.toggle("is-missed", hasMissed);
+  }
+  if (petInboxBadgeEl) {
+    petInboxBadgeEl.hidden = !hasAny;
+    petInboxBadgeEl.classList.toggle("is-missed", hasMissed);
+    petInboxBadgeEl.textContent = hasMissed ? "!" : pendingCount > 9 ? "9+" : String(pendingCount);
   }
 }
 
@@ -991,6 +1002,9 @@ async function handleInputSubmit() {
 function wireControllers() {
   skinMediaCtrl = createSkinMediaController({
     elements: {
+      capsuleEl,
+      petDockEl,
+      petSpriteEl,
       avatarSlotEl: document.getElementById("skin-avatar-slot"),
       skinAudioEl: document.getElementById("skin-audio"),
       skinStyleEl: document.getElementById("skin-theme-style"),
@@ -1226,6 +1240,12 @@ function wireControllers() {
       syncModeUi();
     },
     scheduleLeaveCollapse,
+    onDragStart: () => {
+      skinMediaCtrl?.setPetPose("drag");
+    },
+    onDragEnd: () => {
+      skinMediaCtrl?.setPetPose(isPointerInside && currentState === "idle" ? "hover" : "idle");
+    },
   });
 
   alertQueueCtrl = createAlertQueueController({
@@ -1301,6 +1321,9 @@ function wireWindowAndViewListeners() {
       clearTimeout(hoverTimer);
       hoverTimer = null;
     }
+    if (!isDragging) {
+      skinMediaCtrl?.setPetPose("idle");
+    }
     if (!isFloatingMode() && currentState === "expand") {
       scheduleLeaveCollapse();
     } else if (currentState === "suggest") {
@@ -1331,6 +1354,36 @@ function wireWindowAndViewListeners() {
     if (Date.now() < suppressClickUntil || isDragging) return;
     if (currentState === "idle") enterState("expand");
   });
+
+  if (petDockEl) {
+    petDockEl.addEventListener("mouseenter", () => {
+      if (isFloatingMode() || currentState !== "idle" || isDragging) return;
+      skinMediaCtrl?.setPetPose("hover");
+      if (skinMediaCtrl?.getPetTrigger() === "hover") {
+        clearTimeout(hoverTimer);
+        hoverTimer = setTimeout(() => {
+          if (!isFloatingMode() && !isDragging && currentState === "idle" && isPointerInside) {
+            enterState("expand", { fromHover: true });
+          }
+        }, 350);
+      }
+    });
+
+    petDockEl.addEventListener("mouseleave", () => {
+      if (hoverTimer) {
+        clearTimeout(hoverTimer);
+        hoverTimer = null;
+      }
+      if (!isDragging) {
+        skinMediaCtrl?.setPetPose("idle");
+      }
+    });
+
+    petDockEl.addEventListener("click", () => {
+      if (Date.now() < suppressClickUntil || isDragging) return;
+      if (currentState === "idle") enterState("expand");
+    });
+  }
 
   window.addEventListener("blur", () => {
     if (isFloatingMode() || isDragging || Date.now() < suppressBlurUntil || currentSubview === "welcome") return;
