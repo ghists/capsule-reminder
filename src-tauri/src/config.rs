@@ -96,6 +96,12 @@ pub struct UiConfig {
     /// 悬浮窗物理 Y 坐标（可选）
     #[serde(default)]
     pub float_y: Option<i32>,
+    /// 外挂桌宠自由停靠物理 X 坐标（None 表示贴靠屏幕左右边缘）
+    #[serde(default)]
+    pub pet_x: Option<i32>,
+    /// 外挂桌宠自由停靠物理 Y 坐标（None 表示按 dock_y_ratio 贴边）
+    #[serde(default)]
+    pub pet_y: Option<i32>,
     /// 倒计时紧凑模式
     #[serde(default)]
     pub countdown_mode: bool,
@@ -126,6 +132,8 @@ impl Default for UiConfig {
             click_through: false,
             float_x: None,
             float_y: None,
+            pet_x: None,
+            pet_y: None,
             countdown_mode: false,
             ui_scale: default_ui_scale(),
             opacity: default_ui_opacity(),

@@ -21,6 +21,7 @@ const convertFileSrc = (path) => tauriGlobal.core.convertFileSrc(path);
 const capsuleEl = document.getElementById("capsule");
 const edgePillEl = document.getElementById("edge-pill");
 const petDockEl = document.getElementById("pet-dock");
+const petRigCanvasEl = document.getElementById("pet-rig-canvas");
 const petSpriteEl = document.getElementById("pet-sprite");
 const petInboxBadgeEl = document.getElementById("pet-inbox-badge");
 const capsulePanelEl = document.getElementById("capsule-panel");
@@ -1004,6 +1005,7 @@ function wireControllers() {
     elements: {
       capsuleEl,
       petDockEl,
+      petRigCanvasEl,
       petSpriteEl,
       avatarSlotEl: document.getElementById("skin-avatar-slot"),
       skinAudioEl: document.getElementById("skin-audio"),
@@ -1241,10 +1243,11 @@ function wireControllers() {
     },
     scheduleLeaveCollapse,
     onDragStart: () => {
-      skinMediaCtrl?.setPetPose("drag");
+      skinMediaCtrl?.setPetDragging(true);
     },
     onDragEnd: () => {
-      skinMediaCtrl?.setPetPose(isPointerInside && currentState === "idle" ? "hover" : "idle");
+      skinMediaCtrl?.setPetDragging(false);
+      skinMediaCtrl?.onPetHover(isPointerInside && currentState === "idle");
     },
   });
 
@@ -1322,7 +1325,7 @@ function wireWindowAndViewListeners() {
       hoverTimer = null;
     }
     if (!isDragging) {
-      skinMediaCtrl?.setPetPose("idle");
+      skinMediaCtrl?.onPetHover(false);
     }
     if (!isFloatingMode() && currentState === "expand") {
       scheduleLeaveCollapse();
@@ -1356,9 +1359,14 @@ function wireWindowAndViewListeners() {
   });
 
   if (petDockEl) {
+    let lastPetPtrX = null;
+    let lastPetPtrY = null;
+
     petDockEl.addEventListener("mouseenter", () => {
       if (isFloatingMode() || currentState !== "idle" || isDragging) return;
-      skinMediaCtrl?.setPetPose("hover");
+      lastPetPtrX = null;
+      lastPetPtrY = null;
+      skinMediaCtrl?.onPetHover(true);
       if (skinMediaCtrl?.getPetTrigger() === "hover") {
         clearTimeout(hoverTimer);
         hoverTimer = setTimeout(() => {
@@ -1369,13 +1377,28 @@ function wireWindowAndViewListeners() {
       }
     });
 
+    petDockEl.addEventListener("pointermove", (e) => {
+      if (isFloatingMode() || currentState !== "idle" || isDragging) return;
+      const rect = petDockEl.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const nx = (e.clientX - rect.left) / rect.width;
+      const ny = (e.clientY - rect.top) / rect.height;
+      const dist =
+        lastPetPtrX === null ? 0 : Math.hypot(e.clientX - lastPetPtrX, e.clientY - lastPetPtrY);
+      lastPetPtrX = e.clientX;
+      lastPetPtrY = e.clientY;
+      skinMediaCtrl?.onPetPointerMove(nx, ny, dist);
+    });
+
     petDockEl.addEventListener("mouseleave", () => {
+      lastPetPtrX = null;
+      lastPetPtrY = null;
       if (hoverTimer) {
         clearTimeout(hoverTimer);
         hoverTimer = null;
       }
       if (!isDragging) {
-        skinMediaCtrl?.setPetPose("idle");
+        skinMediaCtrl?.onPetHover(false);
       }
     });
 
@@ -1797,6 +1820,8 @@ async function init() {
     }
   });
   await listen("capsule://skin-changed", (event) => skinMediaCtrl?.applySkinPayload(event.payload));
+  await listen("capsule://pet-input", (event) => skinMediaCtrl?.onPetInputPulse(event.payload));
+  window.__capsulePetRigStats = () => skinMediaCtrl?.getPetRigStats?.() || null;
   await listen("capsule://config-changed", (event) => {
     const prevFloating = isFloatingMode();
     const prevCountdown = isCountdownMode();
@@ -1804,6 +1829,7 @@ async function init() {
     const prevScale = getUiScale();
     currentConfig = event.payload;
     syncModeUi();
+    skinMediaCtrl?.syncPetRigVisibility?.();
     const nextFloating = isFloatingMode();
     const nextCountdown = isCountdownMode();
     const nextClickThrough = isClickThrough();

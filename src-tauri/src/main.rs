@@ -15,6 +15,7 @@ mod llm;
 mod local_parser;
 mod models;
 mod passive_rules;
+mod pet_input;
 mod scheduler;
 mod sensors;
 mod skin;
@@ -296,9 +297,22 @@ pub fn apply_capsule_window_geometry_opts(
         *mode_guard = effective_mode.to_string();
     }
 
+    let skin_layout = state
+        .active_skin_layout
+        .read()
+        .map(|l| l.clone())
+        .unwrap_or_default();
+    let is_pet_skin = skin_layout.is_pet_mode();
+
     let monitor = if ui_cfg.floating_mode {
         if let (Some(fx), Some(fy)) = (ui_cfg.float_x, ui_cfg.float_y) {
             find_monitor_at_point(&window, fx, fy)
+        } else {
+            None
+        }
+    } else if is_pet_skin {
+        if let (Some(px), Some(py)) = (ui_cfg.pet_x, ui_cfg.pet_y) {
+            find_monitor_at_point(&window, px, py)
         } else {
             None
         }
@@ -377,13 +391,8 @@ pub fn apply_capsule_window_geometry_opts(
                 .clamp(84.0 * scale, 300.0 * scale),
         ),
         _ => {
-            let layout = state
-                .active_skin_layout
-                .read()
-                .map(|l| l.clone())
-                .unwrap_or_default();
-            if layout.is_pet_mode() {
-                let (pw, ph) = layout.normalized_idle_size();
+            if is_pet_skin {
+                let (pw, ph) = skin_layout.normalized_idle_size();
                 (pw * scale, ph * scale)
             } else {
                 (8.0, 96.0)
@@ -412,6 +421,32 @@ pub fn apply_capsule_window_geometry_opts(
                 ui_cfg.float_x,
                 ui_cfg.float_y,
             )
+        } else if is_pet_skin && ui_cfg.pet_x.is_some() && ui_cfg.pet_y.is_some() {
+            let px = ui_cfg.pet_x.unwrap();
+            let py = ui_cfg.pet_y.unwrap();
+            let margin = (6.0 * sf.max(1.0)).round() as i32;
+            let min_x = m_pos.x + margin;
+            let max_x = (m_pos.x + m_size.width as i32 - pw as i32 - margin).max(min_x);
+            let min_y = m_pos.y + margin;
+            let max_y = (m_pos.y + m_size.height as i32 - ph as i32 - margin).max(min_y);
+            if effective_mode == "idle" {
+                (px.clamp(min_x, max_x), py.clamp(min_y, max_y))
+            } else {
+                // 桌宠自由停靠在桌面时，点击或提醒弹出就近在桌宠原位展开，收起后原位回到桌宠
+                let (idle_w, idle_h) = skin_layout.normalized_idle_size();
+                let pet_pw = (idle_w * scale * sf).round() as i32;
+                let pet_ph = (idle_h * scale * sf).round() as i32;
+                let pet_cx = px + pet_pw / 2;
+                let pet_cy = py + pet_ph / 2;
+                let mon_mid_x = m_pos.x + (m_size.width as i32) / 2;
+                let desired_x = if pet_cx >= mon_mid_x {
+                    px + pet_pw - pw as i32
+                } else {
+                    px
+                };
+                let desired_y = pet_cy - (ph as i32) / 2;
+                (desired_x.clamp(min_x, max_x), desired_y.clamp(min_y, max_y))
+            }
         } else {
             compute_dock_position(
                 (m_pos.x, m_pos.y),
@@ -540,6 +575,16 @@ pub fn update_capsule_drag(app: &AppHandle) -> Result<(), String> {
         .read()
         .map(|c| c.ui.floating_mode)
         .unwrap_or(false);
+    let is_pet_idle = state
+        .active_skin_layout
+        .read()
+        .map(|l| l.is_pet_mode())
+        .unwrap_or(false)
+        && state
+            .window_mode
+            .read()
+            .map(|m| m.as_str() == "idle")
+            .unwrap_or(false);
 
     let mut target_x = (cursor.x - dx).round() as i32;
     let mut target_y = (cursor.y - dy).round() as i32;
@@ -548,7 +593,7 @@ pub fn update_capsule_drag(app: &AppHandle) -> Result<(), String> {
     {
         let m_pos = mon.position();
         let m_size = mon.size();
-        if is_floating {
+        if is_floating || is_pet_idle {
             let min_x = m_pos.x;
             let max_x = (m_pos.x + m_size.width as i32 - win_size.width as i32).max(min_x);
             target_x = target_x.clamp(min_x, max_x);
@@ -630,6 +675,69 @@ pub async fn end_capsule_drag(app: &AppHandle) -> Result<Config, String> {
         return Ok(updated_cfg);
     }
 
+    let (is_pet_free_idle, _) = {
+        let layout = state
+            .active_skin_layout
+            .read()
+            .map(|l| l.clone())
+            .unwrap_or_default();
+        let is_idle = state
+            .window_mode
+            .read()
+            .map(|m| m.as_str() == "idle")
+            .unwrap_or(false);
+        (is_idle && layout.is_pet_mode() && layout.pet_free_drag, layout)
+    };
+
+    // 桌宠待机自由停靠模式：拖到屏幕左右边缘 28px 内自动贴边吸附，放桌面中央/角落则停在原位
+    if is_pet_free_idle {
+        if let Some(mon) = monitor.as_ref() {
+            let m_pos = mon.position();
+            let m_size = mon.size();
+            let sf = mon.scale_factor();
+            let snap_px = (28.0 * sf.max(1.0)).round() as i32;
+            let near_left = (win_pos.x - m_pos.x).abs() <= snap_px;
+            let near_right =
+                ((m_pos.x + m_size.width as i32) - (win_pos.x + win_size.width as i32)).abs()
+                    <= snap_px;
+
+            if !near_left && !near_right {
+                let margin = (4.0 * sf.max(1.0)).round() as i32;
+                let min_x = m_pos.x + margin;
+                let max_x = (m_pos.x + m_size.width as i32 - win_size.width as i32 - margin).max(min_x);
+                let min_y = m_pos.y + margin;
+                let max_y = (m_pos.y + m_size.height as i32 - win_size.height as i32 - margin).max(min_y);
+                let cx = win_pos.x.clamp(min_x, max_x);
+                let cy = win_pos.y.clamp(min_y, max_y);
+                let _ = window.set_position(PhysicalPosition::new(cx, cy));
+
+                let (edge, ratio) = compute_snap_result(
+                    (cx, cy),
+                    (win_size.width, win_size.height),
+                    (m_pos.x, m_pos.y),
+                    (m_size.width, m_size.height),
+                );
+                let updated_cfg = {
+                    let mut guard = state
+                        .config
+                        .write()
+                        .map_err(|_| "写入配置锁失败".to_string())?;
+                    guard.ui.pet_x = Some(cx);
+                    guard.ui.pet_y = Some(cy);
+                    guard.ui.dock_edge = edge.to_string();
+                    guard.ui.dock_y_ratio = ratio;
+                    guard.validate()?;
+                    guard.clone()
+                };
+                if let Err(e) = storage::save_config(&state.data_dir, &updated_cfg) {
+                    eprintln!("[drag] 保存桌宠自由停靠位置失败: {e}");
+                }
+                let _ = app.emit("capsule://config-changed", &updated_cfg);
+                return Ok(updated_cfg);
+            }
+        }
+    }
+
     let (new_edge, new_y_ratio, target_pos) = if let Some(mon) = monitor {
         let m_pos = mon.position();
         let m_size = mon.size();
@@ -668,6 +776,8 @@ pub async fn end_capsule_drag(app: &AppHandle) -> Result<Config, String> {
             .map_err(|_| "写入配置锁失败".to_string())?;
         guard.ui.dock_edge = new_edge;
         guard.ui.dock_y_ratio = new_y_ratio;
+        guard.ui.pet_x = None;
+        guard.ui.pet_y = None;
         guard.validate()?;
         guard.clone()
     };
@@ -1077,6 +1187,8 @@ pub fn rebuild_tray_menu(app: &AppHandle) -> Result<(), String> {
         let item_id = format!("skin::{}", s.id);
         let label = if s.is_builtin {
             format!("{} (内置)", s.name)
+        } else if s.has_rig {
+            format!("{} [骨骼桌宠]", s.name)
         } else if s.idle_mode == "pet" {
             format!("{} [桌宠]", s.name)
         } else {
@@ -1539,6 +1651,7 @@ fn main() {
             scheduler::spawn_scheduler(handle.clone());
             ingest_server::spawn_ingest_server(handle.clone());
             sensors::spawn_sensors(handle.clone());
+            pet_input::spawn_pet_input_monitor(handle.clone());
 
             #[cfg(windows)]
             tauri::async_runtime::spawn(async {

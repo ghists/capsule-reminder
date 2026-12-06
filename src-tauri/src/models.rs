@@ -648,22 +648,137 @@ pub struct ParseStats {
     pub llm_calls: u64,
 }
 
+fn default_true_pet() -> bool {
+    true
+}
+
+fn default_rig_eye_color() -> String {
+    "#4c3840".to_string()
+}
+
+fn default_rig_paw_fill() -> String {
+    "#fdf6ee".to_string()
+}
+
+fn default_rig_paw_outline() -> String {
+    "#543f46".to_string()
+}
+
+fn default_rig_paw_pad() -> String {
+    "#f9b2c4".to_string()
+}
+
+fn default_rig_parallax() -> f64 {
+    0.5
+}
+
+/// 分层骨骼画布尺寸（兼容 KuroCat layers.json）
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PetRigCanvas {
+    pub w: f64,
+    pub h: f64,
+}
+
+/// 分层骨骼二维锚点
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PetRigPoint {
+    pub x: f64,
+    pub y: f64,
+}
+
+/// 单侧眼部矢量闭眼/笑眼几何参数
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PetRigEyeBox {
+    pub cx: f64,
+    pub cy: f64,
+    pub rx: f64,
+    pub ry: f64,
+}
+
+/// 双眼闭眼/笑眼配置
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PetRigEyes {
+    pub left: PetRigEyeBox,
+    pub right: PetRigEyeBox,
+    #[serde(default = "default_rig_eye_color")]
+    pub color: String,
+}
+
+/// 动态小猫手（打字/点击联动）参数
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PetRigPaws {
+    #[serde(rename = "leftShoulder")]
+    pub left_shoulder: PetRigPoint,
+    #[serde(rename = "rightShoulder")]
+    pub right_shoulder: PetRigPoint,
+    #[serde(default = "default_rig_paw_fill")]
+    pub fill: String,
+    #[serde(default = "default_rig_paw_outline")]
+    pub outline: String,
+    #[serde(default = "default_rig_paw_pad")]
+    pub pad: String,
+}
+
+/// 分层骨骼单层部件定义
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PetRigLayer {
+    pub file: String,
+    #[serde(default)]
+    pub resolved_path: String,
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+    pub name: String,
+    #[serde(default)]
+    pub z: i32,
+    #[serde(default = "default_rig_parallax")]
+    pub parallax: f64,
+    #[serde(default)]
+    pub role: String,
+    #[serde(default, rename = "headGroup")]
+    pub head_group: bool,
+    #[serde(default, rename = "pivotX")]
+    pub pivot_x: Option<f64>,
+    #[serde(default, rename = "pivotY")]
+    pub pivot_y: Option<f64>,
+}
+
+/// 兼容 KuroCat layers.json 的完整 2D 分层骨骼清单
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PetRigManifest {
+    pub canvas: PetRigCanvas,
+    #[serde(default, rename = "headPivot")]
+    pub head_pivot: Option<PetRigPoint>,
+    #[serde(default)]
+    pub eyes: Option<PetRigEyes>,
+    #[serde(default, rename = "showPaws")]
+    pub show_paws: bool,
+    #[serde(default)]
+    pub paws: Option<PetRigPaws>,
+    #[serde(default)]
+    pub layers: Vec<PetRigLayer>,
+}
+
 /// 皮肤布局配置
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct SkinLayout {
     pub edge_width: String,
     pub capsule_radius: String,
-    /// 贴边待机形态："pill"（默认极简侧边条）| "pet"（可选外挂桌宠精灵）
+    /// 贴边待机形态："pill"（默认极简侧边条）| "pet"（可选外挂桌宠精灵/骨骼）
     pub idle_mode: String,
-    /// 桌宠待机态逻辑宽度（px，自动钳位 48..=220）
+    /// 桌宠待机态逻辑宽度（px，自动钳位 48..=300）
     pub idle_width: f64,
-    /// 桌宠待机态逻辑高度（px，自动钳位 48..=240）
+    /// 桌宠待机态逻辑高度（px，自动钳位 48..=320）
     pub idle_height: f64,
     /// 桌宠展开胶囊的触发方式："click"（点击展开，防误触）| "hover"（悬停展开）
     pub pet_trigger: String,
     /// 贴靠屏幕左侧时是否自动水平翻转桌宠朝向
     pub pet_flip_on_left: bool,
+    /// 是否允许桌宠自由拖放至桌面任意位置（拖近左右边缘 28px 内自动贴边吸附）
+    #[serde(default = "default_true_pet")]
+    pub pet_free_drag: bool,
 }
 
 impl Default for SkinLayout {
@@ -672,10 +787,11 @@ impl Default for SkinLayout {
             edge_width: "4px".to_string(),
             capsule_radius: "16px".to_string(),
             idle_mode: "pill".to_string(),
-            idle_width: 96.0,
-            idle_height: 112.0,
+            idle_width: 112.0,
+            idle_height: 128.0,
             pet_trigger: "click".to_string(),
             pet_flip_on_left: true,
+            pet_free_drag: true,
         }
     }
 }
@@ -687,14 +803,14 @@ impl SkinLayout {
 
     pub fn normalized_idle_size(&self) -> (f64, f64) {
         let w = if self.idle_width.is_finite() {
-            self.idle_width.clamp(48.0, 220.0)
-        } else {
-            96.0
-        };
-        let h = if self.idle_height.is_finite() {
-            self.idle_height.clamp(48.0, 240.0)
+            self.idle_width.clamp(48.0, 300.0)
         } else {
             112.0
+        };
+        let h = if self.idle_height.is_finite() {
+            self.idle_height.clamp(48.0, 320.0)
+        } else {
+            128.0
         };
         (w, h)
     }
@@ -712,6 +828,8 @@ pub struct SkinAssets {
     pub pet_drag: String,
     pub pet_alert: String,
     pub pet_suggest: String,
+    /// 可选：兼容 KuroCat 的分层骨骼清单路径（如 "rig/layers.json" 或 "layers.json"）
+    pub pet_rig: String,
     pub sound_notify: String,
     pub sound_launch: String,
     pub sound_suggest: String,
@@ -752,6 +870,8 @@ pub struct SkinSummary {
     #[serde(default = "default_skin_idle_mode")]
     pub idle_mode: String,
     #[serde(default)]
+    pub has_rig: bool,
+    #[serde(default)]
     pub description: String,
 }
 
@@ -767,6 +887,8 @@ pub struct SkinResolvedAssets {
     pub pet_drag: String,
     pub pet_alert: String,
     pub pet_suggest: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pet_rig: Option<PetRigManifest>,
     pub sound_notify: String,
     pub sound_launch: String,
     pub sound_suggest: String,

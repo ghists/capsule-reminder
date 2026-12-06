@@ -1,4 +1,6 @@
-use crate::models::{SkinManifest, SkinPayload, SkinResolvedAssets, SkinSummary};
+use crate::models::{
+    PetRigManifest, SkinManifest, SkinPayload, SkinResolvedAssets, SkinSummary,
+};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
@@ -114,6 +116,67 @@ fn resolve_asset_path(canonical_skin_dir: &Path, rel: &str) -> String {
     }
 }
 
+/// 解析皮肤包内的分层骨骼清单（兼容 KuroCat layers.json），阻止任意越界路径
+fn resolve_pet_rig(canonical_skin_dir: &Path, rel: &str) -> Option<PetRigManifest> {
+    let rig_path_str = resolve_asset_path(canonical_skin_dir, rel);
+    if rig_path_str.is_empty() {
+        return None;
+    }
+    let rig_path = PathBuf::from(&rig_path_str);
+    let rig_parent = rig_path.parent()?;
+    let raw = match std::fs::read_to_string(&rig_path) {
+        Ok(text) => text,
+        Err(e) => {
+            eprintln!("[skin] 读取骨骼清单失败 ({}): {e}", rig_path.display());
+            return None;
+        }
+    };
+    let mut rig: PetRigManifest = match serde_json::from_str(raw.trim_start_matches('\u{feff}')) {
+        Ok(parsed) => parsed,
+        Err(e) => {
+            eprintln!("[skin] 解析骨骼清单失败 ({}): {e}", rig_path.display());
+            return None;
+        }
+    };
+    if !(rig.canvas.w.is_finite() && rig.canvas.w > 0.0 && rig.canvas.h.is_finite() && rig.canvas.h > 0.0) {
+        return None;
+    }
+
+    let mut valid_layers = Vec::with_capacity(rig.layers.len());
+    for mut layer in rig.layers {
+        let trimmed = layer.file.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let rel_layer = Path::new(trimmed);
+        if rel_layer.is_absolute()
+            || rel_layer
+                .components()
+                .any(|c| matches!(c, Component::ParentDir | Component::Prefix(_) | Component::RootDir))
+        {
+            eprintln!("[skin] 拒绝骨骼层非法路径: {trimmed}");
+            continue;
+        }
+        let candidate = rig_parent.join(rel_layer);
+        match std::fs::canonicalize(&candidate) {
+            Ok(canon) if canon.starts_with(canonical_skin_dir) && canon.is_file() => {
+                layer.resolved_path = canon.to_string_lossy().to_string();
+                valid_layers.push(layer);
+            }
+            _ => {
+                eprintln!("[skin] 跳过缺失或越界骨骼层: {}", candidate.display());
+            }
+        }
+    }
+
+    if valid_layers.is_empty() {
+        return None;
+    }
+    valid_layers.sort_by_key(|l| l.z);
+    rig.layers = valid_layers;
+    Some(rig)
+}
+
 fn skins_root(data_dir: &Path) -> PathBuf {
     data_dir.join("skins")
 }
@@ -176,6 +239,7 @@ fn try_load_skin_from_dir(skin_dir: &Path, expected_id: &str) -> Result<SkinPayl
     let theme_css = std::fs::read_to_string(canonical_dir.join("theme.css"))
         .map_err(|e| format!("读取 theme.css 失败: {e}"))?;
 
+    let pet_rig = resolve_pet_rig(&canonical_dir, &manifest.assets.pet_rig);
     let assets = SkinResolvedAssets {
         avatar_idle: resolve_asset_path(&canonical_dir, &manifest.assets.avatar_idle),
         avatar_alert: resolve_asset_path(&canonical_dir, &manifest.assets.avatar_alert),
@@ -185,12 +249,13 @@ fn try_load_skin_from_dir(skin_dir: &Path, expected_id: &str) -> Result<SkinPayl
         pet_drag: resolve_asset_path(&canonical_dir, &manifest.assets.pet_drag),
         pet_alert: resolve_asset_path(&canonical_dir, &manifest.assets.pet_alert),
         pet_suggest: resolve_asset_path(&canonical_dir, &manifest.assets.pet_suggest),
+        pet_rig,
         sound_notify: resolve_asset_path(&canonical_dir, &manifest.assets.sound_notify),
         sound_launch: resolve_asset_path(&canonical_dir, &manifest.assets.sound_launch),
         sound_suggest: resolve_asset_path(&canonical_dir, &manifest.assets.sound_suggest),
     };
 
-    // 规范化桌宠布局配置；若声称桌宠模式但缺失 pet_idle 立绘，自动平滑降级为 pill 模式
+    // 规范化桌宠布局配置；若声称桌宠模式但既无 pet_rig 又缺失 pet_idle，自动平滑降级为 pill 模式
     let (norm_w, norm_h) = manifest.layout.normalized_idle_size();
     manifest.layout.idle_width = norm_w;
     manifest.layout.idle_height = norm_h;
@@ -199,7 +264,8 @@ fn try_load_skin_from_dir(skin_dir: &Path, expected_id: &str) -> Result<SkinPayl
     } else {
         "click".to_string()
     };
-    manifest.layout.idle_mode = if manifest.layout.is_pet_mode() && !assets.pet_idle.is_empty() {
+    let has_pet_visual = assets.pet_rig.is_some() || !assets.pet_idle.is_empty();
+    manifest.layout.idle_mode = if manifest.layout.is_pet_mode() && has_pet_visual {
         "pet".to_string()
     } else {
         "pill".to_string()
@@ -223,6 +289,7 @@ pub fn list_skins(data_dir: &Path) -> Vec<SkinSummary> {
         version: builtin.version,
         is_builtin: true,
         idle_mode: "pill".to_string(),
+        has_rig: false,
         description: builtin.description,
     }];
 
@@ -252,6 +319,7 @@ pub fn list_skins(data_dir: &Path) -> Vec<SkinSummary> {
                     version: payload.manifest.version,
                     is_builtin: false,
                     idle_mode: payload.manifest.layout.idle_mode,
+                    has_rig: payload.assets.pet_rig.is_some(),
                     description: payload.manifest.description,
                 });
             }
@@ -484,6 +552,7 @@ pub fn import_skin_zip_from_path(data_dir: &Path, zip_path: &Path) -> Result<Ski
             version: validated.manifest.version,
             is_builtin: false,
             idle_mode: validated.manifest.layout.idle_mode,
+            has_rig: validated.assets.pet_rig.is_some(),
             description: validated.manifest.description,
         })
     })();
@@ -641,10 +710,50 @@ mod tests {
         let payload = load_skin(&dir, "neko");
         assert!(!payload.degraded);
         assert_eq!(payload.manifest.layout.idle_mode, "pet");
-        assert_eq!(payload.manifest.layout.idle_width, 220.0);
+        assert_eq!(payload.manifest.layout.idle_width, 300.0);
         assert_eq!(payload.manifest.layout.idle_height, 48.0);
         assert!(!payload.assets.pet_idle.is_empty());
         assert!(!payload.assets.pet_hover.is_empty());
+
+        // 分层骨骼清单（layers.json）解析与越界层过滤校验
+        let rig_dir = dir.join("skins/yanyan-test");
+        std::fs::create_dir_all(rig_dir.join("rig/layers")).unwrap();
+        std::fs::write(rig_dir.join("rig/layers/04_body.png"), b"pngbody").unwrap();
+        std::fs::write(rig_dir.join("rig/layers/06_head.png"), b"pnghead").unwrap();
+        std::fs::write(
+            rig_dir.join("rig/layers.json"),
+            r#"{
+              "canvas": { "w": 1024, "h": 1024 },
+              "headPivot": { "x": 512, "y": 595 },
+              "showPaws": true,
+              "layers": [
+                { "file": "layers/06_head.png", "x": 200, "y": 160, "w": 600, "h": 650, "name": "head", "z": 6, "role": "head", "headGroup": true },
+                { "file": "layers/04_body.png", "x": 330, "y": 600, "w": 350, "h": 240, "name": "body", "z": 3, "role": "body", "headGroup": false },
+                { "file": "../../../evil.png", "x": 0, "y": 0, "w": 10, "h": 10, "name": "evil", "z": 1 }
+              ]
+            }"#,
+        )
+        .unwrap();
+        std::fs::write(rig_dir.join("theme.css"), ":root {}").unwrap();
+        std::fs::write(
+            rig_dir.join("manifest.json"),
+            r#"{
+              "id": "yanyan-test",
+              "name": "测试骨骼猫",
+              "layout": { "idle_mode": "pet", "idle_width": 176, "idle_height": 188 },
+              "assets": { "pet_rig": "rig/layers.json" }
+            }"#,
+        )
+        .unwrap();
+        let rig_payload = load_skin(&dir, "yanyan-test");
+        assert!(!rig_payload.degraded);
+        assert_eq!(rig_payload.manifest.layout.idle_mode, "pet");
+        let rig = rig_payload.assets.pet_rig.expect("应成功解析分层骨骼");
+        assert_eq!(rig.layers.len(), 2);
+        assert_eq!(rig.layers[0].role, "body");
+        assert_eq!(rig.layers[1].role, "head");
+        assert!(rig.layers[1].head_group);
+        assert!(list_skins(&dir).iter().any(|s| s.id == "yanyan-test" && s.has_rig));
 
         // 缺少 pet_idle 时自动安全降级为 pill 模式
         let broken_pet_dir = dir.join("skins/no-sprite");

@@ -1443,7 +1443,12 @@ async function refreshSkins() {
       title.textContent = s.name;
       head.appendChild(title);
 
-      if (s.idle_mode === "pet") {
+      if (s.has_rig) {
+        const badge = document.createElement("span");
+        badge.className = "skin-card-badge";
+        badge.textContent = "骨骼桌宠";
+        head.appendChild(badge);
+      } else if (s.idle_mode === "pet") {
         const badge = document.createElement("span");
         badge.className = "skin-card-badge";
         badge.textContent = "桌宠皮肤";
@@ -1545,7 +1550,7 @@ btnImportSkinZipEl?.addEventListener("click", async () => {
       setSkinInstallFeedback("");
       return;
     }
-    const modeTag = summary.idle_mode === "pet" ? "桌宠皮肤" : "主题皮肤";
+    const modeTag = summary.has_rig ? "骨骼桌宠" : summary.idle_mode === "pet" ? "桌宠皮肤" : "主题皮肤";
     setSkinInstallFeedback(`已安装并启用${modeTag}「${summary.name}」`, "ok");
     setFooterStatus(`已安装并启用皮肤：${summary.name}`, "ok");
     const active = await invoke("get_active_skin");
@@ -1571,7 +1576,7 @@ btnInstallSkinUrlEl?.addEventListener("click", async () => {
   setSkinInstallFeedback("正在从远程链接下载并校验皮肤包...");
   try {
     const summary = await invoke("install_skin_from_url", { url, activate: true });
-    const modeTag = summary.idle_mode === "pet" ? "桌宠皮肤" : "主题皮肤";
+    const modeTag = summary.has_rig ? "骨骼桌宠" : summary.idle_mode === "pet" ? "桌宠皮肤" : "主题皮肤";
     if (skinUrlInputEl) skinUrlInputEl.value = "";
     setSkinInstallFeedback(`已下载并启用${modeTag}「${summary.name}」`, "ok");
     setFooterStatus(`已安装并启用皮肤：${summary.name}`, "ok");
@@ -2768,7 +2773,7 @@ async function refreshAboutDiagnostics() {
       : "未检测到中文 OCR 语言包";
     const extVer = diag?.companion_extension?.version || "0.2.4";
     sumEl.innerHTML = [
-      `<div><b>版本与系统：</b>v${escapeHtml(diag?.version || "1.1.0")} · ${escapeHtml(diag?.os || "windows")} (${escapeHtml(diag?.arch || "x64")})</div>`,
+      `<div><b>版本与系统：</b>v${escapeHtml(diag?.version || "1.2.0")} · ${escapeHtml(diag?.os || "windows")} (${escapeHtml(diag?.arch || "x64")})</div>`,
       `<div><b>全局热键：</b>${escapeHtml(hkText)}</div>`,
       `<div><b>离线 OCR：</b>${escapeHtml(ocrText)}</div>`,
       `<div><b>任务概况：</b>总计 ${diag?.task_total ?? 0} 条（启用 ${diag?.task_active ?? 0} / 待确认 ${diag?.task_pending ?? 0}）</div>`,

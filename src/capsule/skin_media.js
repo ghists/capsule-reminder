@@ -1,4 +1,5 @@
-// 皮肤头像插槽、外挂桌宠精灵、主题 CSS 注入、音效播放与皮肤选择器
+// 皮肤头像插槽、外挂桌宠（单图精灵 + KuroCat 兼容 15 层骨骼动画）、主题 CSS 注入与音效播放
+import { createPetRigEngine } from "./pet_rig.js";
 
 export function createSkinMediaController({
   elements,
@@ -10,14 +11,34 @@ export function createSkinMediaController({
   showExpandStatus,
   focusInput,
 }) {
-  const { capsuleEl, petDockEl, petSpriteEl, avatarSlotEl, skinAudioEl, skinStyleEl, skinListEl } =
-    elements;
+  const {
+    capsuleEl,
+    petDockEl,
+    petRigCanvasEl,
+    petSpriteEl,
+    avatarSlotEl,
+    skinAudioEl,
+    skinStyleEl,
+    skinListEl,
+  } = elements;
+  const petRigEngine = petRigCanvasEl
+    ? createPetRigEngine({ canvasEl: petRigCanvasEl, convertFileSrc })
+    : null;
+
   let currentSkin = null;
   let currentPetPose = "idle";
 
+  function isRigMode() {
+    return Boolean(
+      currentSkin?.manifest?.layout?.idle_mode === "pet" &&
+        currentSkin?.assets?.pet_rig?.layers?.length > 0,
+    );
+  }
+
   function isPetMode() {
     return Boolean(
-      currentSkin?.manifest?.layout?.idle_mode === "pet" && currentSkin?.assets?.pet_idle,
+      currentSkin?.manifest?.layout?.idle_mode === "pet" &&
+        (isRigMode() || currentSkin?.assets?.pet_idle),
     );
   }
 
@@ -25,14 +46,25 @@ export function createSkinMediaController({
     return currentSkin?.manifest?.layout?.pet_trigger === "hover" ? "hover" : "click";
   }
 
+  function syncPetRigVisibility() {
+    if (!petRigEngine) return;
+    const floating = Boolean(getCurrentConfig()?.ui?.floating_mode);
+    const showRig = isRigMode() && getCurrentState() === "idle" && !floating;
+    petRigEngine.setVisible(showRig);
+  }
+
   function renderPetSprite(poseOverride = null) {
     if (!capsuleEl || !petDockEl || !petSpriteEl) return;
 
     if (!isPetMode()) {
       capsuleEl.dataset.idleMode = "pill";
+      capsuleEl.dataset.petKind = "none";
       capsuleEl.dataset.petPose = "idle";
       petDockEl.hidden = true;
+      petSpriteEl.hidden = true;
       petSpriteEl.removeAttribute("src");
+      if (petRigCanvasEl) petRigCanvasEl.hidden = true;
+      petRigEngine?.clearRig();
       return;
     }
 
@@ -44,10 +76,22 @@ export function createSkinMediaController({
     capsuleEl.dataset.idleMode = "pet";
     capsuleEl.dataset.petFlip = layout.pet_flip_on_left === false ? "false" : "true";
     capsuleEl.dataset.petPose = pose;
-    petDockEl.title =
-      getPetTrigger() === "hover"
-        ? "悬停或点击展开提醒胶囊，按住可拖动贴边位置"
-        : "点击展开提醒胶囊，按住可拖动贴边位置";
+    petDockEl.removeAttribute("title");
+
+    if (isRigMode() && petRigCanvasEl && petRigEngine) {
+      capsuleEl.dataset.petKind = "rig";
+      petSpriteEl.hidden = true;
+      petSpriteEl.removeAttribute("src");
+      petRigCanvasEl.hidden = false;
+      petDockEl.hidden = false;
+      petRigEngine.loadRig(assets.pet_rig);
+      syncPetRigVisibility();
+      return;
+    }
+
+    capsuleEl.dataset.petKind = "sprite";
+    if (petRigCanvasEl) petRigCanvasEl.hidden = true;
+    petRigEngine?.clearRig();
 
     let path = assets.pet_idle || "";
     if (pose === "drag") {
@@ -62,6 +106,7 @@ export function createSkinMediaController({
 
     if (!path) {
       petDockEl.hidden = true;
+      petSpriteEl.hidden = true;
       return;
     }
 
@@ -69,15 +114,56 @@ export function createSkinMediaController({
     if (petSpriteEl.src !== src) {
       petSpriteEl.src = src;
     }
+    petSpriteEl.hidden = false;
     petDockEl.hidden = false;
   }
 
   function setPetPose(pose = "idle") {
     currentPetPose = pose;
+    if (isRigMode()) {
+      capsuleEl.dataset.petPose = pose;
+      if (pose === "alert" || pose === "suggest") {
+        petRigEngine?.triggerHappyBurst(0.9);
+      }
+      return;
+    }
     renderPetSprite(pose);
   }
 
+  function onPetHover(inside) {
+    if (isRigMode()) {
+      petRigEngine?.onPointerHover(inside);
+    }
+    setPetPose(inside ? "hover" : "idle");
+  }
+
+  function onPetPointerMove(normX, normY, moveDistPx) {
+    if (isRigMode()) {
+      petRigEngine?.onPointerPet(normX, normY, moveDistPx);
+    }
+  }
+
+  function setPetDragging(dragging) {
+    if (isRigMode()) {
+      petRigEngine?.setDragging(dragging);
+    }
+    if (dragging) {
+      setPetPose("drag");
+    }
+  }
+
+  function onPetInputPulse(pulse) {
+    if (isRigMode()) {
+      petRigEngine?.onInputPulse(pulse);
+    }
+  }
+
+  function getPetRigStats() {
+    return petRigEngine?.getStats() || null;
+  }
+
   function renderSkinAvatar(state) {
+    syncPetRigVisibility();
     const assets = currentSkin?.assets;
     if (!assets) {
       avatarSlotEl.hidden = true;
@@ -206,7 +292,8 @@ export function createSkinMediaController({
 
         const info = document.createElement("span");
         info.className = "task-title";
-        info.textContent = `${s.name}${s.idle_mode === "pet" ? " [桌宠]" : ""} (${s.id})`;
+        const tag = s.has_rig ? " [骨骼桌宠]" : s.idle_mode === "pet" ? " [桌宠]" : "";
+        info.textContent = `${s.name}${tag} (${s.id})`;
 
         const btn = document.createElement("button");
         btn.type = "button";
@@ -237,8 +324,15 @@ export function createSkinMediaController({
   return {
     getCurrentSkin: () => currentSkin,
     isPetMode,
+    isRigMode,
     getPetTrigger,
     setPetPose,
+    onPetHover,
+    onPetPointerMove,
+    setPetDragging,
+    onPetInputPulse,
+    syncPetRigVisibility,
+    getPetRigStats,
     renderPetSprite,
     renderSkinAvatar,
     applySkinPayload,

@@ -26,8 +26,9 @@
         <span class="edge-inbox-dot" id="edge-inbox-dot" hidden></span>
       </div>
 
-      <!-- 可选外挂桌宠停靠区（仅桌宠皮肤在 idle 态展示，默认皮肤零开销隐藏） -->
-      <div class="pet-dock" id="pet-dock" title="点击展开提醒胶囊，按住可拖动贴边位置" hidden>
+      <!-- 可选外挂桌宠停靠区（支持单图精灵与 KuroCat 兼容 15 层骨骼画布，默认皮肤零开销隐藏，不设原生 title 避免丑陋黑框） -->
+      <div class="pet-dock" id="pet-dock" hidden>
+        <canvas class="pet-rig-canvas" id="pet-rig-canvas" hidden></canvas>
         <img class="pet-sprite" id="pet-sprite" alt="桌宠皮肤" draggable="false" />
         <span class="pet-inbox-badge" id="pet-inbox-badge" hidden></span>
       </div>
