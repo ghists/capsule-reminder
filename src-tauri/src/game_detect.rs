@@ -1,17 +1,21 @@
-//! 反作弊安全的 PC 游戏自动检测与窗口自动隐藏模块（参考并致敬 KuroCat）。
+//! 反作弊安全的 PC 游戏与全屏视频/演示自动检测与窗口自动隐藏模块（参考并致敬 KuroCat）。
 //!
 //! 设计原则：
 //! 1. 纯只读元数据查询，绝不注入 DLL、绝不读写游戏内存、绝不挂接低级键鼠钩子：
 //!    - 优先 `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)` + `QueryFullProcessImageNameW` 获取完整路径；
 //!    - 若被 5E / Vanguard / ACE / EAC / BattlEye 等内核反作弊拦截拒绝打开句柄，自动无侵入回退到
 //!      `CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS)` 按 PID 零句柄读取可执行文件名（如 `cs2.exe`）；
-//!    - 结合 `SHQueryUserNotificationState`（同时兼容 `QUNS_RUNNING_D3D_FULL_SCREEN` 与 DX11/DX12/Vulkan
-//!      无边框全屏的 `QUNS_BUSY`）、游戏引擎窗口类名（`SDL_app` / `UnrealWindow` / `UnityWndClass` 等）
-//!      及热门游戏标题进行综合判定。
-//! 2. 严格排除浏览器、视频播放器、聊天/会议、办公文档、IDE、绘图/3D 建模软件及游戏平台启动器本体，
-//!    确保看全屏视频或逛 Steam 商店时不会误触发隐藏。
-//! 3. 多屏友好：不仅检测前台窗口，当用户在副屏切到聊天/浏览器而桌宠所在屏幕仍被游戏覆盖时也继续保持隐藏；
-//!    进入游戏 0 延迟立刻隐藏，退出游戏或在桌宠所在屏切回桌面/普通软件约 2 秒防抖后自动无焦点恢复。
+//!    - 结合 `SHQueryUserNotificationState`（`QUNS_RUNNING_D3D_FULL_SCREEN` / `QUNS_BUSY`）、
+//!      游戏引擎窗口类名（`SDL_app` / `UnrealWindow` / `UnityWndClass` 等）及热门游戏标题识别 PC 游戏。
+//! 2. 全屏视频与全屏演示自动隐藏（零误伤普通最大化窗口）：
+//!    - 使用 `DwmGetWindowAttribute(DWMWA_EXTENDED_FRAME_BOUNDS)` 剔除 Win10/11 不可见阴影边框，
+//!      配合 `DWMWA_CLOAKED` 过滤后台挂起/异虚拟桌面幽灵窗口，精确区分「真正全屏（覆盖整块显示器，
+//!      含浏览器 HTML5 全屏视频/F11、PotPlayer/VLC/mpv/B站/爱奇艺/腾讯视频/UWP 媒体播放器/PPT 全屏放映）」
+//!      与「普通最大化窗口（包括 2K/4K 屏、无任务栏副屏和自动隐藏任务栏场景）」。
+//! 3. 多屏友好：
+//!    - PC 游戏无论全屏还是窗口化均立即隐藏（避免掉帧与误触）；
+//!    - 全屏视频/演示仅在覆盖**桌宠所在显示器**时隐藏，且在副屏回消息或暂点任务栏时通过 Z-order 扫描
+//!      保持视频屏不穿帮；退出全屏或切回桌面约 1.7 秒防抖后自动无焦点恢复。
 
 use crate::AppState;
 use serde::Serialize;
@@ -26,9 +30,8 @@ pub struct GameHideStatusPayload {
     pub game_name: Option<String>,
 }
 
-/// 严禁误判为游戏的常见非游戏应用（系统壳、浏览器、播放器、办公、聊天、IDE、绘图建模、启动器本体）
-const EXCLUDED_EXES: &[&str] = &[
-    // 本程序与系统壳
+/// 永远不触发自动隐藏的系统桌面壳、锁屏、截屏选区、动态壁纸与本程序自身
+const SYSTEM_SHELL_EXES: &[&str] = &[
     "capsule-reminder.exe",
     "explorer.exe",
     "searchhost.exe",
@@ -36,12 +39,20 @@ const EXCLUDED_EXES: &[&str] = &[
     "startmenuexperiencehost.exe",
     "textinputhost.exe",
     "lockapp.exe",
-    "applicationframehost.exe",
     "dwm.exe",
     "taskmgr.exe",
     "snippingtool.exe",
     "screenclippinghost.exe",
-    // 主流浏览器（看全屏视频/网页绝不误隐藏）
+    "wallpaper32.exe",
+    "wallpaper64.exe",
+    "lively.exe",
+];
+
+/// 非游戏常规应用（不当作窗口化游戏，但当其真正全屏铺满显示器——如全屏看视频/全屏演示时自动隐藏）
+const NON_GAME_EXES: &[&str] = &[
+    // UWP 应用宿主（Win10/11 自带媒体播放器、电影和电视等全屏视频均运行在此宿主下）
+    "applicationframehost.exe",
+    // 主流浏览器（普通最大化绝不隐藏；HTML5 全屏播放视频 / F11 全屏时自动隐藏）
     "chrome.exe",
     "msedge.exe",
     "firefox.exe",
@@ -56,7 +67,7 @@ const EXCLUDED_EXES: &[&str] = &[
     "quark.exe",
     "centbrowser.exe",
     "zen.exe",
-    // 音视频播放器与直播客户端
+    // 音视频播放器与视频/直播客户端
     "vlc.exe",
     "potplayermini64.exe",
     "potplayermini.exe",
@@ -64,16 +75,24 @@ const EXCLUDED_EXES: &[&str] = &[
     "mpc-hc64.exe",
     "mpc-be64.exe",
     "wmplayer.exe",
+    "microsoft.media.player.exe",
+    "video.ui.exe",
     "bilibili.exe",
     "douyin.exe",
     "qiyi.exe",
     "iqiyi.exe",
+    "qyplayer.exe",
     "youkumedia.exe",
     "qqlive.exe",
+    "mgtv.exe",
+    "xmp.exe",
+    "qqplayer.exe",
+    "stellarplayer.exe",
+    "kodi.exe",
     "cloudmusic.exe",
     "qqmusic.exe",
     "spotify.exe",
-    // 办公 / IDE / 终端 / 聊天 / 会议 / 远程 / 录屏
+    // 办公 / 演示 / IDE / 终端 / 聊天 / 会议 / 远程 / 录屏
     "powerpnt.exe",
     "winword.exe",
     "excel.exe",
@@ -134,7 +153,7 @@ const EXCLUDED_EXES: &[&str] = &[
     "sldworks.exe",
     "3dsmax.exe",
     "maya.exe",
-    // 游戏平台/对战平台启动器本体（仅真正启动游戏进程时才隐藏）
+    // 游戏平台/对战平台启动器本体（普通浏览商店不隐藏；全屏大屏幕模式或启动游戏进程时才隐藏）
     "steam.exe",
     "steamwebhelper.exe",
     "epicgameslauncher.exe",
@@ -342,7 +361,7 @@ const NON_GAME_HELPER_WORDS: &[&str] = &[
     "patcher",
 ];
 
-fn clean_display_name(exe_name: &str, window_title: &str) -> String {
+fn clean_display_name(exe_name: &str, window_title: &str, fallback: &str) -> String {
     let title = window_title.trim();
     if !title.is_empty() && title.chars().count() <= 48 {
         return title.to_string();
@@ -354,30 +373,111 @@ fn clean_display_name(exe_name: &str, window_title: &str) -> String {
     if !stem.is_empty() {
         return stem.to_string();
     }
-    "全屏游戏".to_string()
+    fallback.to_string()
 }
 
-/// 纯函数、可单测的 Windows 窗口游戏分类器。
+/// 窗口/显示器像素矩形（供纯函数全屏判定与单元测试使用）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RectBounds {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+/// 自动隐藏目标分类：区分 PC 游戏（跨屏均隐藏）与全屏视频/演示（仅覆盖桌宠所在屏时隐藏）
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AutoHideTarget {
+    Game(String),
+    FullscreenMedia(String),
+}
+
+impl AutoHideTarget {
+    pub fn into_name(self) -> String {
+        match self {
+            Self::Game(name) | Self::FullscreenMedia(name) => name,
+        }
+    }
+}
+
+/// 精确判定目标窗口可视外框是否为「真正全屏」（杜绝把 2K/4K 屏、无任务栏副屏或自动隐藏任务栏上的普通最大化窗口误判为全屏）
+pub fn evaluate_true_fullscreen(
+    vis: RectBounds,
+    mr: RectBounds,
+    wk: RectBounds,
+    has_caption: bool,
+    has_thickframe: bool,
+    is_zoomed: bool,
+) -> bool {
+    let mon_w = (mr.right - mr.left).max(1);
+    let mon_h = (mr.bottom - mr.top).max(1);
+    if mon_w < 320 || mon_h < 240 {
+        return false;
+    }
+
+    // 四条可视边界必须严格覆盖整块物理显示器（容差 4px，兼容混合 DPI 舍入误差）
+    let covers_full_monitor = vis.left <= mr.left + 4
+        && vis.top <= mr.top + 4
+        && vis.right >= mr.right - 4
+        && vis.bottom >= mr.bottom - 4;
+    if !covers_full_monitor {
+        return false;
+    }
+
+    // 存在可见任务栏（任意一边工作区缩进 >= 16px）：
+    // vis 已通过 DWMWA_EXTENDED_FRAME_BOUNDS 去除不可见阴影框，普通最大化窗口绝不会覆盖任务栏，
+    // 因此四边贴满物理显示器即 100% 为真全屏（如浏览器全屏视频、PotPlayer/VLC/B站/爱奇艺/腾讯视频/PPT 放映）。
+    let has_visible_taskbar = (wk.left - mr.left).abs() >= 16
+        || (wk.top - mr.top).abs() >= 16
+        || (mr.right - wk.right).abs() >= 16
+        || (mr.bottom - wk.bottom).abs() >= 16;
+    if has_visible_taskbar {
+        return true;
+    }
+
+    // 无任务栏副屏或开启了「自动隐藏任务栏」：
+    // 普通最大化窗口带有 WS_MAXIMIZE (is_zoomed=true) 且保留 WS_CAPTION 或 WS_THICKFRAME；
+    // 浏览器/播放器/UWP/PPT 真全屏会清除 WS_MAXIMIZE（is_zoomed=false）或同时去掉标题栏与可调边框。
+    !is_zoomed || (!has_caption && !has_thickframe)
+}
+
+/// 纯函数、可单测的 Windows 窗口自动隐藏分类器（覆盖 PC 游戏 + 浏览器/播放器/UWP 全屏视频与演示）。
 ///
 /// - `exe_path_or_name`: 前台进程完整路径或由快照读取的可执行文件名（如 `cs2.exe`，极端受限时可为空）
 /// - `window_title`: 窗口标题
-/// - `window_class`: 窗口类名（如 `SDL_app` / `UnrealWindow` / `UnityWndClass`）
+/// - `window_class`: 窗口类名（如 `SDL_app` / `UnrealWindow` / `UnityWndClass` / `ApplicationFrameWindow`）
 /// - `is_fullscreen_notif`: `SHQueryUserNotificationState` 返回 `QUNS_RUNNING_D3D_FULL_SCREEN (3)` 或 `QUNS_BUSY (2)`
-/// - `is_window_fullscreen`: 窗口铺满所在显示器（支持无边框/拉伸全屏）
-pub fn classify_windows_game(
+/// - `is_true_fullscreen`: `evaluate_true_fullscreen` 严格确认的真全屏（不含普通最大化）
+/// - `is_near_fullscreen`: 宽松铺屏覆盖（仅用于非排除列表中的未知拉伸全屏游戏）
+pub fn classify_auto_hide_window(
     exe_path_or_name: &str,
     window_title: &str,
     window_class: &str,
     is_fullscreen_notif: bool,
-    is_window_fullscreen: bool,
-) -> Option<String> {
+    is_true_fullscreen: bool,
+    is_near_fullscreen: bool,
+) -> Option<AutoHideTarget> {
     let path_lower = exe_path_or_name.trim().replace('/', "\\").to_ascii_lowercase();
     let exe_name = path_lower.rsplit('\\').next().unwrap_or("");
     let class_lower = window_class.trim().to_ascii_lowercase();
     let title_trimmed = window_title.trim();
     let title_lower = title_trimmed.to_ascii_lowercase();
 
-    if !exe_name.is_empty() && EXCLUDED_EXES.contains(&exe_name) {
+    // 0) 系统桌面壳、锁屏、截屏工具、动态壁纸与本程序自身永远不隐藏
+    if !exe_name.is_empty() && SYSTEM_SHELL_EXES.contains(&exe_name) {
+        return None;
+    }
+
+    // 0b) 浏览器、视频播放器、办公/演示、IDE、聊天、启动器等非游戏应用：
+    //     普通窗口化/普通最大化绝不误触发；进入真正全屏（如全屏看视频/PPT 放映）时自动隐藏！
+    if !exe_name.is_empty() && NON_GAME_EXES.contains(&exe_name) {
+        if is_true_fullscreen {
+            return Some(AutoHideTarget::FullscreenMedia(clean_display_name(
+                exe_name,
+                window_title,
+                "全屏视频",
+            )));
+        }
         return None;
     }
 
@@ -385,7 +485,7 @@ pub fn classify_windows_game(
     if !exe_name.is_empty() {
         for &(known_exe, display) in KNOWN_GAME_EXES {
             if exe_name == known_exe {
-                return Some(display.to_string());
+                return Some(AutoHideTarget::Game(display.to_string()));
             }
         }
     }
@@ -394,7 +494,7 @@ pub fn classify_windows_game(
     if (exe_name == "javaw.exe" || exe_name == "java.exe")
         && (title_lower.contains("minecraft") || title_lower.contains("我的世界"))
     {
-        return Some("Minecraft".to_string());
+        return Some(AutoHideTarget::Game("Minecraft".to_string()));
     }
 
     // 3) Unreal Engine 游戏打包体（*-Win64-Shipping.exe 等）
@@ -402,14 +502,22 @@ pub fn classify_windows_game(
         || exe_name.ends_with("-wingdk-shipping.exe")
         || exe_name.ends_with("_shipping.exe")
     {
-        return Some(clean_display_name(exe_name, window_title));
+        return Some(AutoHideTarget::Game(clean_display_name(
+            exe_name,
+            window_title,
+            "全屏游戏",
+        )));
     }
 
     // 4) 游戏引擎专用窗口类（如 CS2 的 SDL_app、UnrealWindow、UnityWndClass、RiotWindowClass）
     let is_helper = !exe_name.is_empty()
         && NON_GAME_HELPER_WORDS.iter().any(|w| exe_name.contains(w));
     if !is_helper && !class_lower.is_empty() && GAME_WINDOW_CLASSES.contains(&class_lower.as_str()) {
-        return Some(clean_display_name(exe_name, window_title));
+        return Some(AutoHideTarget::Game(clean_display_name(
+            exe_name,
+            window_title,
+            "全屏游戏",
+        )));
     }
 
     // 5) 位于 Steam / Epic / WeGame / Riot / HoYoPlay / Kuro 等主流游戏库目录中的非辅助程序
@@ -417,24 +525,63 @@ pub fn classify_windows_game(
         && !path_lower.is_empty()
         && GAME_LIBRARY_PATH_MARKERS.iter().any(|m| path_lower.contains(m))
     {
-        return Some(clean_display_name(exe_name, window_title));
+        return Some(AutoHideTarget::Game(clean_display_name(
+            exe_name,
+            window_title,
+            "全屏游戏",
+        )));
     }
 
     // 6) 若路径/进程名完全不可读（极端反作弊保护），按精确游戏窗口标题兜底
     if exe_name.is_empty() && !title_lower.is_empty() {
         for &(known_title, display) in KNOWN_GAME_TITLES {
             if title_lower == known_title {
-                return Some(display.to_string());
+                return Some(AutoHideTarget::Game(display.to_string()));
             }
         }
     }
 
-    // 7) Windows 全屏通知态（D3D 全屏 / QUNS_BUSY）或窗口铺满屏幕的非排除应用
-    if !is_helper && (is_fullscreen_notif || is_window_fullscreen) {
-        return Some(clean_display_name(exe_name, window_title));
+    // 7) Windows 全屏通知态（D3D 全屏 / QUNS_BUSY）或未列出的全屏游戏/全屏播放器窗口
+    if !is_helper {
+        if is_fullscreen_notif || is_near_fullscreen {
+            return Some(AutoHideTarget::Game(clean_display_name(
+                exe_name,
+                window_title,
+                "全屏游戏",
+            )));
+        }
+        if is_true_fullscreen {
+            return Some(AutoHideTarget::FullscreenMedia(clean_display_name(
+                exe_name,
+                window_title,
+                "全屏应用",
+            )));
+        }
     }
 
     None
+}
+
+/// 兼容旧签名的游戏分类封装（仅返回命中为 Game 的情况，供已有语义校验使用）
+#[cfg(test)]
+pub fn classify_windows_game(
+    exe_path_or_name: &str,
+    window_title: &str,
+    window_class: &str,
+    is_fullscreen_notif: bool,
+    is_window_fullscreen: bool,
+) -> Option<String> {
+    match classify_auto_hide_window(
+        exe_path_or_name,
+        window_title,
+        window_class,
+        is_fullscreen_notif,
+        is_window_fullscreen,
+        is_window_fullscreen,
+    ) {
+        Some(AutoHideTarget::Game(name)) => Some(name),
+        _ => None,
+    }
 }
 
 /// 游戏自动隐藏状态跃迁指令
@@ -507,9 +654,17 @@ impl GameHideTracker {
 
 #[cfg(windows)]
 mod win_impl {
-    use super::classify_windows_game;
+    use super::{
+        classify_auto_hide_window, evaluate_true_fullscreen, AutoHideTarget, RectBounds,
+        SYSTEM_SHELL_EXES,
+    };
     use std::collections::HashMap;
-    use windows_sys::Win32::Foundation::{BOOL, CloseHandle, HANDLE, INVALID_HANDLE_VALUE, LPARAM, RECT};
+    use windows_sys::Win32::Foundation::{
+        BOOL, CloseHandle, HANDLE, HWND, INVALID_HANDLE_VALUE, LPARAM, RECT,
+    };
+    use windows_sys::Win32::Graphics::Dwm::{
+        DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS,
+    };
     use windows_sys::Win32::Graphics::Gdi::{
         GetMonitorInfoW, MonitorFromWindow, HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST,
     };
@@ -526,7 +681,7 @@ mod win_impl {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowLongW, GetWindowRect,
         GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed,
-        GWL_EXSTYLE, GWL_STYLE, WS_CAPTION, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+        GWL_EXSTYLE, GWL_STYLE, WS_CAPTION, WS_EX_TOOLWINDOW, WS_THICKFRAME,
     };
 
     struct HandleGuard(HANDLE);
@@ -650,124 +805,176 @@ mod win_impl {
                 | "NotifyIconOverflowWindow"
                 | "TopLevelWindowForOverflowXamlIsland"
                 | "Windows.UI.Core.CoreWindow"
-                | "ApplicationFrameWindow"
         )
     }
 
+    /// 检查窗口是否被 DWM 隐藏（如后台挂起的 UWP 幽灵窗口或其它虚拟桌面窗口）
+    fn is_window_cloaked(hwnd: HWND) -> bool {
+        let mut cloaked: u32 = 0;
+        let hr = unsafe {
+            DwmGetWindowAttribute(
+                hwnd,
+                DWMWA_CLOAKED as u32,
+                (&mut cloaked as *mut u32).cast(),
+                std::mem::size_of::<u32>() as u32,
+            )
+        };
+        hr == 0 && cloaked != 0
+    }
+
+    /// 读取窗口的真实可见外框（优先 DWMWA_EXTENDED_FRAME_BOUNDS 剔除不可见阴影外框，失败回退 GetWindowRect）
+    fn read_visible_window_rect(hwnd: HWND) -> Option<RectBounds> {
+        let mut r = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        let dwm_ok = unsafe {
+            DwmGetWindowAttribute(
+                hwnd,
+                DWMWA_EXTENDED_FRAME_BOUNDS as u32,
+                (&mut r as *mut RECT).cast(),
+                std::mem::size_of::<RECT>() as u32,
+            ) == 0
+        };
+        if dwm_ok && r.right > r.left && r.bottom > r.top {
+            return Some(RectBounds {
+                left: r.left,
+                top: r.top,
+                right: r.right,
+                bottom: r.bottom,
+            });
+        }
+        if unsafe { GetWindowRect(hwnd, &mut r) } == 0 {
+            return None;
+        }
+        Some(RectBounds {
+            left: r.left,
+            top: r.top,
+            right: r.right,
+            bottom: r.bottom,
+        })
+    }
+
+    fn read_monitor_rects(hwnd: HWND) -> Option<(RectBounds, RectBounds)> {
+        unsafe {
+            let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            if hmon.is_null() {
+                return None;
+            }
+            let mut mi = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                rcMonitor: RECT {
+                    left: 0,
+                    top: 0,
+                    right: 0,
+                    bottom: 0,
+                },
+                rcWork: RECT {
+                    left: 0,
+                    top: 0,
+                    right: 0,
+                    bottom: 0,
+                },
+                dwFlags: 0,
+            };
+            if GetMonitorInfoW(hmon, &mut mi) == 0 {
+                return None;
+            }
+            Some((
+                RectBounds {
+                    left: mi.rcMonitor.left,
+                    top: mi.rcMonitor.top,
+                    right: mi.rcMonitor.right,
+                    bottom: mi.rcMonitor.bottom,
+                },
+                RectBounds {
+                    left: mi.rcWork.left,
+                    top: mi.rcWork.top,
+                    right: mi.rcWork.right,
+                    bottom: mi.rcWork.bottom,
+                },
+            ))
+        }
+    }
+
     /// 检测窗口是否大面积覆盖所在显示器（≥ 75% 宽高，用于多屏 Z-order 扫描判定哪款应用正占据桌宠屏）
-    fn window_dominates_monitor(hwnd: windows_sys::Win32::Foundation::HWND) -> bool {
-        unsafe {
-            let mut wr = RECT {
-                left: 0,
-                top: 0,
-                right: 0,
-                bottom: 0,
-            };
-            if GetWindowRect(hwnd, &mut wr) == 0 {
-                return false;
-            }
-            let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-            if hmon.is_null() {
-                return false;
-            }
-            let mut mi = MONITORINFO {
-                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-                rcMonitor: RECT {
-                    left: 0,
-                    top: 0,
-                    right: 0,
-                    bottom: 0,
-                },
-                rcWork: RECT {
-                    left: 0,
-                    top: 0,
-                    right: 0,
-                    bottom: 0,
-                },
-                dwFlags: 0,
-            };
-            if GetMonitorInfoW(hmon, &mut mi) == 0 {
-                return false;
-            }
-            let mr = mi.rcMonitor;
-            let mon_w = (mr.right - mr.left).max(1);
-            let mon_h = (mr.bottom - mr.top).max(1);
-            let win_w = (wr.right - wr.left).max(0);
-            let win_h = (wr.bottom - wr.top).max(0);
-            win_w * 100 >= mon_w * 75 && win_h * 100 >= mon_h * 75
-        }
+    fn window_dominates_monitor(hwnd: HWND) -> bool {
+        let Some(vis) = read_visible_window_rect(hwnd) else {
+            return false;
+        };
+        let Some((mr, _)) = read_monitor_rects(hwnd) else {
+            return false;
+        };
+        let mon_w = (mr.right - mr.left).max(1);
+        let mon_h = (mr.bottom - mr.top).max(1);
+        let win_w = (vis.right - vis.left).max(0);
+        let win_h = (vis.bottom - vis.top).max(0);
+        win_w * 100 >= mon_w * 75 && win_h * 100 >= mon_h * 75
     }
 
-    /// 检测目标窗口是否为真正的全屏或无边框全屏（排除副屏无任务栏时普通带标题栏的最大化办公软件）
-    fn window_covers_monitor(hwnd: windows_sys::Win32::Foundation::HWND) -> bool {
-        unsafe {
-            let mut wr = RECT {
-                left: 0,
-                top: 0,
-                right: 0,
-                bottom: 0,
-            };
-            if GetWindowRect(hwnd, &mut wr) == 0 {
-                return false;
-            }
-            let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-            if hmon.is_null() {
-                return false;
-            }
-            let mut mi = MONITORINFO {
-                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-                rcMonitor: RECT {
-                    left: 0,
-                    top: 0,
-                    right: 0,
-                    bottom: 0,
-                },
-                rcWork: RECT {
-                    left: 0,
-                    top: 0,
-                    right: 0,
-                    bottom: 0,
-                },
-                dwFlags: 0,
-            };
-            if GetMonitorInfoW(hmon, &mut mi) == 0 {
-                return false;
-            }
-            let mr = mi.rcMonitor;
-            let wk = mi.rcWork;
-            let mon_w = (mr.right - mr.left).max(1);
-            let mon_h = (mr.bottom - mr.top).max(1);
-            let win_w = (wr.right - wr.left).max(0);
-            let win_h = (wr.bottom - wr.top).max(0);
-            let full_bounds = wr.left <= mr.left + 4
-                && wr.top <= mr.top + 4
-                && wr.right >= mr.right - 4
-                && wr.bottom >= mr.bottom - 4;
-            let near_full = wr.left <= mr.left + 8
-                && wr.top <= mr.top + 8
-                && win_w * 100 >= mon_w * 96
-                && win_h * 100 >= mon_h * 96;
-            if !(full_bounds || near_full) {
-                return false;
-            }
-            let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
-            let has_caption = (style & WS_CAPTION) == WS_CAPTION;
-            let is_zoomed = IsZoomed(hwnd) != 0;
-            let same_work = mr.left == wk.left
-                && mr.top == wk.top
-                && mr.right == wk.right
-                && mr.bottom == wk.bottom;
-            // 无任务栏显示器上带标题栏的普通最大化窗口不视为全屏游戏
-            !(has_caption && is_zoomed && same_work)
-        }
+    /// 区分「精确真全屏（浏览器/播放器/UWP/PPT 通用）」与「宽松近全屏（仅用于未知拉伸游戏）」
+    fn measure_window_fullscreen(hwnd: HWND) -> (bool, bool) {
+        let Some(vis) = read_visible_window_rect(hwnd) else {
+            return (false, false);
+        };
+        let Some((mr, wk)) = read_monitor_rects(hwnd) else {
+            return (false, false);
+        };
+        let style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) as u32 };
+        let has_caption = (style & WS_CAPTION) == WS_CAPTION;
+        let has_thickframe = (style & WS_THICKFRAME) == WS_THICKFRAME;
+        let is_zoomed = unsafe { IsZoomed(hwnd) != 0 };
+
+        let is_true_fs =
+            evaluate_true_fullscreen(vis, mr, wk, has_caption, has_thickframe, is_zoomed);
+
+        let mon_w = (mr.right - mr.left).max(1);
+        let mon_h = (mr.bottom - mr.top).max(1);
+        let win_w = (vis.right - vis.left).max(0);
+        let win_h = (vis.bottom - vis.top).max(0);
+        let near_full = vis.left <= mr.left + 8
+            && vis.top <= mr.top + 8
+            && win_w * 100 >= mon_w * 96
+            && win_h * 100 >= mon_h * 96
+            && !is_zoomed
+            && !has_caption;
+
+        (is_true_fs, is_true_fs || near_full)
     }
 
-    fn inspect_hwnd_as_game(
-        hwnd: windows_sys::Win32::Foundation::HWND,
+    fn is_shell_or_own_hwnd(hwnd: HWND, cache: &mut ForegroundProbeCache, own_pid: u32) -> bool {
+        if hwnd.is_null() {
+            return true;
+        }
+        let mut pid = 0u32;
+        unsafe {
+            GetWindowThreadProcessId(hwnd, &mut pid);
+        }
+        if pid == 0 || pid == own_pid {
+            return true;
+        }
+        let cls = read_class_name(hwnd);
+        if is_shell_desktop_class(&cls) {
+            return true;
+        }
+        let exe = cache.resolve_exe(pid);
+        let lower = exe.trim().replace('/', "\\").to_ascii_lowercase();
+        let name = lower.rsplit('\\').next().unwrap_or("");
+        // 注意：explorer.exe 的普通文件夹窗口（CabinetWClass）属于常规前台窗口，不当作系统壳穿透
+        if name == "explorer.exe" && cls.eq_ignore_ascii_case("CabinetWClass") {
+            return false;
+        }
+        !name.is_empty() && SYSTEM_SHELL_EXES.contains(&name)
+    }
+
+    fn inspect_hwnd_target(
+        hwnd: HWND,
         cache: &mut ForegroundProbeCache,
         own_pid: u32,
         is_fullscreen_notif: bool,
-    ) -> Option<String> {
+    ) -> Option<AutoHideTarget> {
         if hwnd.is_null() {
             return None;
         }
@@ -775,6 +982,9 @@ mod win_impl {
             if IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 {
                 return None;
             }
+        }
+        if is_window_cloaked(hwnd) {
+            return None;
         }
         let mut pid = 0u32;
         unsafe {
@@ -789,31 +999,34 @@ mod win_impl {
         }
         let exe = cache.resolve_exe(pid);
         let title = read_window_text(hwnd);
-        let is_win_fs = crate::sensors::ocr::is_window_fullscreen(hwnd as isize)
-            || window_covers_monitor(hwnd);
-        classify_windows_game(&exe, &title, &cls, is_fullscreen_notif, is_win_fs)
+        let (is_true_fs, is_near_fs) = measure_window_fullscreen(hwnd);
+        classify_auto_hide_window(
+            &exe,
+            &title,
+            &cls,
+            is_fullscreen_notif,
+            is_true_fs,
+            is_near_fs,
+        )
     }
 
     struct MonitorTopScan {
         target_mon: HMONITOR,
         own_pid: u32,
-        found_hwnd: windows_sys::Win32::Foundation::HWND,
+        found_hwnd: HWND,
     }
 
-    /// 查找指定显示器上处于 Z-order 最顶层的全屏/大面积非置顶可见窗口（用于多屏防穿帮）
-    unsafe extern "system" fn find_top_covering_window_proc(
-        hwnd: windows_sys::Win32::Foundation::HWND,
-        lparam: LPARAM,
-    ) -> BOOL {
+    /// 查找指定显示器上处于 Z-order 最顶层的大面积可见窗口（保留置顶全屏视频/游戏窗口，过滤工具窗与幽灵窗）
+    unsafe extern "system" fn find_top_covering_window_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
         if hwnd.is_null() {
             return 1;
         }
         let ctx = &mut *(lparam as *mut MonitorTopScan);
-        if IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 {
+        if IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 || is_window_cloaked(hwnd) {
             return 1;
         }
         let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
-        if (ex_style & WS_EX_TOOLWINDOW) != 0 || (ex_style & WS_EX_TOPMOST) != 0 {
+        if (ex_style & WS_EX_TOOLWINDOW) != 0 {
             return 1;
         }
         let mut pid = 0u32;
@@ -847,44 +1060,61 @@ mod win_impl {
         let is_quns_busy = q_ok && qstate == QUNS_BUSY;
         let is_fullscreen_notif = is_d3d_fs || is_quns_busy;
 
+        let pet_mon = pet_hwnd
+            .map(|raw| raw as HWND)
+            .filter(|h| !h.is_null())
+            .map(|h| unsafe { MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) })
+            .filter(|m| !m.is_null());
+
         let fg = unsafe { GetForegroundWindow() };
-        if fg.is_null() {
-            return if is_d3d_fs {
-                Some("全屏游戏".to_string())
-            } else {
+        let fg_mon = if !fg.is_null() {
+            let m = unsafe { MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) };
+            if m.is_null() {
                 None
-            };
-        }
+            } else {
+                Some(m)
+            }
+        } else {
+            None
+        };
+        let fg_is_shell_or_own = fg.is_null() || is_shell_or_own_hwnd(fg, cache, own_pid);
 
-        // 1) 首要检测：当前前台激活窗口是否为游戏
-        if let Some(game) = inspect_hwnd_as_game(fg, cache, own_pid, is_fullscreen_notif) {
-            return Some(game);
-        }
-
-        // 2) 多屏防穿帮：若用户在副屏切到聊天/浏览器，但桌宠所在屏幕最顶层仍被全屏游戏铺满，继续保持隐藏
-        if let Some(pet_raw) = pet_hwnd {
-            let pet_h = pet_raw as windows_sys::Win32::Foundation::HWND;
-            if !pet_h.is_null() {
-                let pet_mon = unsafe { MonitorFromWindow(pet_h, MONITOR_DEFAULTTONEAREST) };
-                let fg_mon = unsafe { MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) };
-                if !pet_mon.is_null() && pet_mon != fg_mon {
-                    let mut scan = MonitorTopScan {
-                        target_mon: pet_mon,
-                        own_pid,
-                        found_hwnd: std::ptr::null_mut(),
-                    };
-                    unsafe {
-                        EnumWindows(
-                            Some(find_top_covering_window_proc),
-                            (&mut scan as *mut MonitorTopScan) as LPARAM,
-                        );
-                    }
-                    if !scan.found_hwnd.is_null() {
-                        if let Some(game) =
-                            inspect_hwnd_as_game(scan.found_hwnd, cache, own_pid, false)
-                        {
-                            return Some(game);
+        // 1) 首要检测：当前前台激活窗口是否为 PC 游戏，或位于桌宠所在屏的全屏视频/全屏演示
+        if !fg.is_null() && !fg_is_shell_or_own {
+            if let Some(target) = inspect_hwnd_target(fg, cache, own_pid, is_fullscreen_notif) {
+                match target {
+                    AutoHideTarget::Game(name) => return Some(name),
+                    AutoHideTarget::FullscreenMedia(name) => {
+                        if pet_mon.is_none() || fg_mon == pet_mon {
+                            return Some(name);
                         }
+                    }
+                }
+            }
+        } else if fg.is_null() && is_d3d_fs {
+            return Some("全屏游戏".to_string());
+        }
+
+        // 2) 桌宠所在屏 Z-order 顶部覆盖扫描：
+        //    - 多屏场景：用户在副屏聊天/工作，但桌宠屏仍被全屏视频或游戏铺满 -> 继续隐藏不穿帮；
+        //    - 单屏场景：全屏看视频期间短暂点任务栏调音量/出现系统浮层 -> 继续保持隐藏不闪烁。
+        if let Some(target_mon) = pet_mon {
+            if fg_mon != Some(target_mon) || fg_is_shell_or_own {
+                let mut scan = MonitorTopScan {
+                    target_mon,
+                    own_pid,
+                    found_hwnd: std::ptr::null_mut(),
+                };
+                unsafe {
+                    EnumWindows(
+                        Some(find_top_covering_window_proc),
+                        (&mut scan as *mut MonitorTopScan) as LPARAM,
+                    );
+                }
+                if !scan.found_hwnd.is_null() {
+                    if let Some(target) = inspect_hwnd_target(scan.found_hwnd, cache, own_pid, false)
+                    {
+                        return Some(target.into_name());
                     }
                 }
             }
@@ -1054,39 +1284,124 @@ mod tests {
     }
 
     #[test]
-    fn excludes_browsers_video_players_ides_chat_and_game_launchers() {
+    fn hides_fullscreen_video_players_and_browsers_without_false_positive_on_maximized() {
+        // 浏览器全屏播放视频（Chrome / Edge / Firefox）：真全屏时返回 FullscreenMedia
         assert_eq!(
-            classify_windows_game(
+            classify_auto_hide_window(
                 r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
                 "哔哩哔哩 - 全屏播放",
                 "Chrome_WidgetWin_1",
+                false,
                 true,
                 true
             ),
-            None
+            Some(AutoHideTarget::FullscreenMedia("哔哩哔哩 - 全屏播放".to_string()))
         );
+        // 普通最大化浏览网页（is_true_fullscreen=false）：绝不隐藏！
         assert_eq!(
-            classify_windows_game(
-                r"C:\Program Files\DAUM\PotPlayer\PotPlayerMini64.exe",
-                "Movie.mkv",
-                "PotPlayer64",
-                true,
-                true
-            ),
-            None
-        );
-        assert_eq!(
-            classify_windows_game(
-                r"C:\Program Files (x86)\Steam\steam.exe",
-                "Steam 商店",
-                "SDL_app",
+            classify_auto_hide_window(
+                r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+                "哔哩哔哩 (゜-゜)つロ 干杯~-bilibili - Google Chrome",
+                "Chrome_WidgetWin_1",
+                false,
                 false,
                 true
             ),
             None
         );
+        // PotPlayer / VLC / B站桌面端 / UWP 媒体播放器全屏播放视频：立即隐藏
         assert_eq!(
-            classify_windows_game("5EClient.exe", "5E对战平台", "Chrome_WidgetWin_1", false, true),
+            classify_auto_hide_window(
+                r"C:\Program Files\DAUM\PotPlayer\PotPlayerMini64.exe",
+                "Movie.mkv",
+                "PotPlayer64",
+                false,
+                true,
+                true
+            ),
+            Some(AutoHideTarget::FullscreenMedia("Movie.mkv".to_string()))
+        );
+        assert_eq!(
+            classify_auto_hide_window(
+                r"C:\Windows\System32\ApplicationFrameHost.exe",
+                "媒体播放器",
+                "ApplicationFrameWindow",
+                false,
+                true,
+                true
+            ),
+            Some(AutoHideTarget::FullscreenMedia("媒体播放器".to_string()))
+        );
+        assert_eq!(
+            classify_auto_hide_window(
+                r"C:\Program Files\Bilibili\bilibili.exe",
+                "哔哩哔哩",
+                "Chrome_WidgetWin_1",
+                false,
+                true,
+                true
+            ),
+            Some(AutoHideTarget::FullscreenMedia("哔哩哔哩".to_string()))
+        );
+        // 非全屏的 PotPlayer / Steam 商店 / 5E 启动器 / VS Code / 本程序：绝不隐藏
+        assert_eq!(
+            classify_auto_hide_window(
+                r"C:\Program Files\DAUM\PotPlayer\PotPlayerMini64.exe",
+                "Movie.mkv",
+                "PotPlayer64",
+                false,
+                false,
+                false
+            ),
+            None
+        );
+        assert_eq!(
+            classify_auto_hide_window(
+                r"C:\Program Files (x86)\Steam\steam.exe",
+                "Steam 商店",
+                "SDL_app",
+                false,
+                false,
+                false
+            ),
+            None
+        );
+        assert_eq!(
+            classify_auto_hide_window("5EClient.exe", "5E对战平台", "Chrome_WidgetWin_1", false, false, false),
+            None
+        );
+        assert_eq!(
+            classify_auto_hide_window(
+                r"C:\Users\me\AppData\Local\Programs\Microsoft VS Code\Code.exe",
+                "Capsule Reminder - Visual Studio Code",
+                "Chrome_WidgetWin_1",
+                false,
+                false,
+                false
+            ),
+            None
+        );
+        // 系统桌面壳、动态壁纸与本程序自身：即使全屏尺寸也绝不隐藏
+        assert_eq!(
+            classify_auto_hide_window(
+                r"G:\all\ai\Capsule Reminder\src-tauri\target\release\capsule-reminder.exe",
+                "Capsule Reminder",
+                "",
+                false,
+                true,
+                true
+            ),
+            None
+        );
+        assert_eq!(
+            classify_auto_hide_window(
+                r"C:\Program Files (x86)\Steam\steamapps\common\wallpaper_engine\wallpaper64.exe",
+                "Wallpaper",
+                "",
+                false,
+                true,
+                true
+            ),
             None
         );
         assert_eq!(
@@ -1099,26 +1414,29 @@ mod tests {
             ),
             None
         );
-        assert_eq!(
-            classify_windows_game(
-                r"C:\Users\me\AppData\Local\Programs\Microsoft VS Code\Code.exe",
-                "Capsule Reminder - Visual Studio Code",
-                "Chrome_WidgetWin_1",
-                false,
-                true
-            ),
-            None
-        );
-        assert_eq!(
-            classify_windows_game(
-                r"G:\all\ai\Capsule Reminder\src-tauri\target\release\capsule-reminder.exe",
-                "Capsule Reminder",
-                "",
-                false,
-                true
-            ),
-            None
-        );
+    }
+
+    #[test]
+    fn evaluates_true_fullscreen_geometry_accurately_across_taskbar_modes() {
+        let mon_4k = RectBounds { left: 0, top: 0, right: 3840, bottom: 2160 };
+        let wk_4k = RectBounds { left: 0, top: 0, right: 3840, bottom: 2100 };
+        // 1) 4K 屏普通最大化浏览器（高占比 97.2%，但在任务栏上方）：绝非全屏！
+        assert!(!evaluate_true_fullscreen(wk_4k, mon_4k, wk_4k, true, true, true));
+        // 2) 4K 屏浏览器/播放器真全屏（盖住任务栏）：确认全屏！
+        assert!(evaluate_true_fullscreen(mon_4k, mon_4k, wk_4k, false, false, false));
+        // 3) 4K 屏某些播放器全屏盖住任务栏但保留 WS_CAPTION：依然确认全屏！
+        assert!(evaluate_true_fullscreen(mon_4k, mon_4k, wk_4k, true, true, true));
+
+        let mon_1080 = RectBounds { left: 1920, top: 0, right: 3840, bottom: 1080 };
+        // 4) 无任务栏副屏（rcWork == rcMonitor）普通最大化浏览器：is_zoomed=true 且带边框 -> 绝非全屏！
+        assert!(!evaluate_true_fullscreen(mon_1080, mon_1080, mon_1080, true, true, true));
+        // 5) 无任务栏副屏浏览器全屏看视频 / F11：is_zoomed=false -> 确认全屏！
+        assert!(evaluate_true_fullscreen(mon_1080, mon_1080, mon_1080, false, false, false));
+        // 6) 自动隐藏任务栏（底部仅差 2px）普通最大化窗口 -> 绝非全屏！
+        let wk_autohide = RectBounds { left: 1920, top: 0, right: 3840, bottom: 1078 };
+        assert!(!evaluate_true_fullscreen(mon_1080, mon_1080, wk_autohide, true, true, true));
+        // 7) 自动隐藏任务栏下的 UWP 媒体播放器真全屏（is_zoomed=false）-> 确认全屏！
+        assert!(evaluate_true_fullscreen(mon_1080, mon_1080, wk_autohide, true, true, false));
     }
 
     #[test]

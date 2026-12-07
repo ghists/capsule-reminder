@@ -561,7 +561,9 @@ pub fn apply_capsule_window_geometry_opts(
             }
             _ => {
                 set_window_no_activate(&window, false);
-                if !is_game_hidden {
+                if is_game_hidden {
+                    let _ = window.hide();
+                } else {
                     let _ = window.set_always_on_top(true);
                 }
             }
@@ -1563,7 +1565,7 @@ pub fn rebuild_tray_menu(app: &AppHandle) -> Result<(), String> {
         .build(app)
         .map_err(|e| format!("创建勿扰菜单项失败: {e}"))?;
 
-    let hide_game_item = CheckMenuItemBuilder::with_id("toggle_hide_in_game", "打游戏自动隐藏")
+    let hide_game_item = CheckMenuItemBuilder::with_id("toggle_hide_in_game", "打游戏/全屏自动隐藏")
         .checked(hide_in_game)
         .build(app)
         .map_err(|e| format!("创建游戏隐藏菜单项失败: {e}"))?;

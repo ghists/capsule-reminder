@@ -1,6 +1,6 @@
 [package]
 name = "capsule-reminder"
-version = "1.2.1"
+version = "1.2.2"
 description = "极轻量纯本地贴边智能提醒与无感条件预警胶囊"
 authors = ["Capsule Reminder"]
 edition = "2021"
@@ -36,6 +36,7 @@ webview2-com = "0.39"
 windows-core = "0.62"
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_Security",
     "Win32_Storage_Xps",
