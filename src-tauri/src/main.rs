@@ -93,6 +93,8 @@ pub struct AppState {
     pub game_did_hide_window: Arc<AtomicBool>,
     /// 当前识别到的前台游戏显示名称（仅用于状态反馈）
     pub active_game_name: Arc<RwLock<Option<String>>>,
+    /// 桌宠待机透明空白区像素级动态鼠标穿透态（仅在 pet+idle+!floating 下启用，防止大透明矩形挡住底层点击）
+    pub pet_passthrough: Arc<AtomicBool>,
 }
 
 /// 解析当前生效的缓存与历史存储根目录
@@ -528,12 +530,14 @@ pub fn apply_capsule_window_geometry_opts(
     {
         // 到期弹窗/建议/轻提示即便处于悬浮穿透模式也必须临时可点击，且禁止抢占前台焦点；
         // 打游戏自动隐藏期间禁止被动轻建议/Toast/执行气泡弹窗打断游戏，仅放行紧急 alert 提醒
+        state.pet_passthrough.store(false, Ordering::Release);
         let _ = window.set_ignore_cursor_events(false);
         set_window_no_activate(&window, true);
         if !is_game_hidden || effective_mode == "alert" {
             show_window_no_activate(&window);
         }
     } else if ui_cfg.floating_mode {
+        state.pet_passthrough.store(false, Ordering::Release);
         set_window_no_activate(&window, false);
         if focus_override == Some(true) && !ui_cfg.click_through {
             let _ = window.set_ignore_cursor_events(false);
@@ -547,6 +551,7 @@ pub fn apply_capsule_window_geometry_opts(
             }
         }
     } else {
+        state.pet_passthrough.store(false, Ordering::Release);
         let _ = window.set_ignore_cursor_events(false);
         match effective_mode {
             "expand" | "countdown" => {
@@ -732,6 +737,8 @@ pub fn begin_capsule_drag(app: &AppHandle) -> Result<(), String> {
         .get_webview_window("main")
         .ok_or_else(|| "未找到主胶囊窗口".to_string())?;
     let state = app.state::<AppState>();
+    state.pet_passthrough.store(false, Ordering::Release);
+    let _ = window.set_ignore_cursor_events(false);
     state.drag_seq.fetch_add(1, Ordering::SeqCst);
     if let Ok(mut g) = state.pet_drag_peek_preview.lock() {
         *g = "none".to_string();
@@ -1289,7 +1296,60 @@ pub fn apply_game_auto_hide(app: &AppHandle, hidden: bool, game_name: Option<Str
     }
 }
 
-/// 切换「打游戏自动隐藏」开关并持久化（关闭时立即解除游戏隐藏态）
+/// 桌宠待机态透明空白区像素级动态鼠标穿透控制（严格受限于 pet + idle + 非悬浮 + 非拖拽，杜绝异步竞态误穿透面板）
+pub fn set_pet_passthrough(app: &AppHandle, enabled: bool) -> Result<bool, String> {
+    let window = app
+        .get_webview_window("main")
+        .ok_or_else(|| "未找到主胶囊窗口".to_string())?;
+    let state = app.state::<AppState>();
+    let allow = {
+        let is_pet = state
+            .active_skin_layout
+            .read()
+            .map(|l| l.is_pet_mode())
+            .unwrap_or(false);
+        let is_idle = state
+            .window_mode
+            .read()
+            .map(|m| m.as_str() == "idle")
+            .unwrap_or(false);
+        let is_floating = state
+            .config
+            .read()
+            .map(|c| c.ui.floating_mode)
+            .unwrap_or(false);
+        let is_dragging = state
+            .drag_offset
+            .lock()
+            .map(|g| g.is_some())
+            .unwrap_or(false);
+        is_pet && is_idle && !is_floating && !is_dragging
+    };
+
+    if !allow {
+        if state.pet_passthrough.swap(false, Ordering::AcqRel) {
+            let is_floating_ct = state
+                .config
+                .read()
+                .map(|c| c.ui.floating_mode && c.ui.click_through)
+                .unwrap_or(false);
+            if !is_floating_ct {
+                let _ = window.set_ignore_cursor_events(false);
+            }
+        }
+        return Ok(false);
+    }
+
+    let prev = state.pet_passthrough.swap(enabled, Ordering::AcqRel);
+    if prev != enabled {
+        window
+            .set_ignore_cursor_events(enabled)
+            .map_err(|e| format!("设置桌宠透明穿透失败: {e}"))?;
+    }
+    Ok(enabled)
+}
+
+/// 切换「打游戏/全屏自动隐藏」开关并持久化（关闭时立即解除隐藏态）
 pub fn apply_hide_in_game(app: &AppHandle, enabled: bool) -> Result<Config, String> {
     let state = app.state::<AppState>();
     let updated_cfg = {
@@ -2608,6 +2668,7 @@ fn main() {
                 game_hidden: Arc::new(AtomicBool::new(false)),
                 game_did_hide_window: Arc::new(AtomicBool::new(false)),
                 active_game_name: Arc::new(RwLock::new(None)),
+                pet_passthrough: Arc::new(AtomicBool::new(false)),
             });
 
             #[cfg(windows)]
@@ -2742,6 +2803,7 @@ fn main() {
             commands::update_capsule_drag,
             commands::end_capsule_drag,
             commands::set_pet_auto_peek,
+            commands::set_pet_passthrough,
             commands::set_hide_in_game,
             commands::get_game_hide_status,
             commands::open_data_dir,

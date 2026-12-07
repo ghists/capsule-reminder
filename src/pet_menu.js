@@ -1,4 +1,4 @@
-// Capsule Reminder v1.2.2 右键快捷控制浮窗逻辑（内嵌实时提醒胶囊 + 4款互动小游戏中心 + 可拖动 + 皮肤主题同步）
+// Capsule Reminder v1.2.3 右键快捷控制浮窗逻辑（内嵌实时提醒胶囊 + 4款互动小游戏中心 + 可拖动 + 皮肤主题同步）
 import { loadPetGameProgress, getAffinityInfo } from "./capsule/pet_games.js";
 
 const { invoke } = window.__TAURI__.core;
@@ -475,7 +475,7 @@ function renderMenuState(state) {
   brandIconEl.textContent = state.active_skin_is_rig ? "🎀" : ui.active_skin === "default" ? "💊" : "🐾";
   brandTitleEl.textContent = `提醒胶囊 · ${skinName}`;
   brandTitleEl.title = state.active_skin_name || skinName;
-  btnFootAboutEl.textContent = `版本 v${state.version || "1.2.2"}`;
+  btnFootAboutEl.textContent = `版本 v${state.version || "1.2.3"}`;
 
   const dnd = Boolean(fatigue.dnd_mode);
   const floating = Boolean(ui.floating_mode);

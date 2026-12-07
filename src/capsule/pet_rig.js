@@ -137,7 +137,7 @@ export function createPetRigEngine({
   onVisualPeekChange = null,
   onGameStateChange = null,
 }) {
-  const ctx = canvasEl ? canvasEl.getContext("2d") : null;
+  const ctx = canvasEl ? canvasEl.getContext("2d", { willReadFrequently: true }) : null;
   const gameCtrl = createPetGameController({
     onStateChange: (snap) => {
       syncVisualPeekEdge();
@@ -161,6 +161,8 @@ export function createPetRigEngine({
   let forceSleepUntil = 0;
 
   let visible = false;
+  let hasDrawnFrame = false;
+  let hitTestTainted = false;
   let rafId = null;
   let lastFrameMs = 0;
   let lastDrawMs = 0;
@@ -392,7 +394,16 @@ export function createPetRigEngine({
         ready: false,
       };
       const img = new Image();
+      img.crossOrigin = "anonymous";
       img.decoding = "async";
+      let retriedNoCors = false;
+      img.onerror = () => {
+        if (!retriedNoCors && img.crossOrigin) {
+          retriedNoCors = true;
+          img.crossOrigin = null;
+          img.src = convertFileSrc(l.resolved_path);
+        }
+      };
       img.onload = () => {
         const nw = img.naturalWidth || 0;
         const nh = img.naturalHeight || 0;
@@ -458,6 +469,8 @@ export function createPetRigEngine({
 
   function clearRig() {
     stop();
+    hasDrawnFrame = false;
+    hitTestTainted = false;
     rig = null;
     rigSig = "";
     layers = [];
@@ -594,11 +607,12 @@ export function createPetRigEngine({
   }
 
   function onPointerHover(inside) {
-    isHovering = Boolean(inside);
+    const next = Boolean(inside);
+    if (next === isHovering) return;
+    isHovering = next;
     if (isHovering) {
       lastActivityAt = performance.now();
       if (!gameCtrl.isActive()) {
-        petEnergy = Math.max(petEnergy, 0.28);
         earTwitchL = Math.max(earTwitchL, 0.45);
       }
     } else {
@@ -619,6 +633,57 @@ export function createPetRigEngine({
     });
   }
 
+  function fallbackGeometricHitTest(normX, normY) {
+    if (peekAmount > 0.35) {
+      const isLeft = peekVisualEdge === "left";
+      const cx = isLeft ? 0.14 : 0.86;
+      const cy = 0.50;
+      const dx = (normX - cx) / 0.24;
+      const dy = (normY - cy) / 0.27;
+      return dx * dx + dy * dy <= 1.0;
+    }
+    // 坐姿猫头身椭圆 + 下方键鼠区（仅在极罕见 Canvas 跨域污染时作为精确几何兜底）
+    const catDx = (normX - 0.50) / 0.26;
+    const catDy = (normY - 0.46) / 0.28;
+    if (catDx * catDx + catDy * catDy <= 1.0) return true;
+    if (showDesk && normX >= 0.10 && normX <= 0.88 && normY >= 0.70 && normY <= 0.94) return true;
+    return false;
+  }
+
+  function hitTest(normX, normY) {
+    if (!visible || !layers.length || !ctx || !canvasEl) return false;
+    if (gameCtrl.isActive()) return true;
+    if (!Number.isFinite(normX) || !Number.isFinite(normY)) return false;
+    if (normX < 0 || normX > 1 || normY < 0 || normY > 1) return false;
+    const cw = canvasEl.width | 0;
+    const ch = canvasEl.height | 0;
+    if (cw <= 0 || ch <= 0) return false;
+    // 贴图图层仍在首次异步解码或首帧尚未绘制时暂放行，避免加载瞬间无法点击
+    if (!hasDrawnFrame || !layers.some((l) => l.ready && texReady(l.img))) return true;
+    if (hitTestTainted) {
+      return fallbackGeometricHitTest(normX, normY);
+    }
+    const px = Math.max(0, Math.min(cw - 1, Math.round(normX * (cw - 1))));
+    const py = Math.max(0, Math.min(ch - 1, Math.round(normY * (ch - 1))));
+    const dpr = Math.max(1, Math.min(3, window.devicePixelRatio || 1));
+    // 紧贴像素轮廓并保留 3px 舒适边缘，既防误触空白区又保证点猫耳/发丝跟手
+    const radius = Math.max(2, Math.round(3 * dpr));
+    const x0 = Math.max(0, px - radius);
+    const y0 = Math.max(0, py - radius);
+    const w = Math.min(cw - x0, radius * 2 + 1);
+    const h = Math.min(ch - y0, radius * 2 + 1);
+    try {
+      const data = ctx.getImageData(x0, y0, w, h).data;
+      for (let i = 3; i < data.length; i += 4) {
+        if (data[i] >= 24) return true;
+      }
+      return false;
+    } catch {
+      hitTestTainted = true;
+      return fallbackGeometricHitTest(normX, normY);
+    }
+  }
+
   function onPointerPet(normX, normY, moveDistPx) {
     const now = performance.now();
     lastActivityAt = now;
@@ -628,15 +693,20 @@ export function createPetRigEngine({
       gameCtrl.handlePointerMove(pt.x, pt.y);
       return;
     }
+    // 只有真正落在不透明贴图实体上才响应抚摸，彻底杜绝划过透明空白区触发虚假笑眼
+    if (!hitTest(normX, normY)) {
+      return;
+    }
     targetLookX = Math.max(-1, Math.min(1, (normX - 0.5) * 1.9));
     targetLookY = Math.max(-1, Math.min(1, (normY - 0.42) * 1.7));
 
-    // 头部抚摸热区（带键鼠时位于上方 60%，纯立绘时上方 68%）
+    // 头部抚摸热区（探头态整个探出部分皆为头部可摸；坐姿带键鼠时上方 62%，纯立绘上方 68%）
     const headCutoff = showDesk ? 0.62 : 0.68;
+    const inHeadZone = peekAmount > 0.35 || normY <= headCutoff;
     if (moveDistPx >= 1.5) {
       lastPetMoveAt = now;
     }
-    if (normY <= headCutoff && moveDistPx >= 1.5) {
+    if (inHeadZone && moveDistPx >= 1.5) {
       const gain = Math.min(0.16, moveDistPx * 0.011);
       petEnergy = Math.min(1.0, petEnergy + gain);
       targetHeadTilt = Math.max(-0.14, Math.min(0.14, (normX - 0.5) * 0.28));
@@ -2054,6 +2124,7 @@ export function createPetRigEngine({
     }
 
     ctx.restore(); // end viewport space
+    hasDrawnFrame = true;
     rafId = requestAnimationFrame(tick);
   }
 
@@ -2068,6 +2139,7 @@ export function createPetRigEngine({
     triggerEmote,
     onPointerHover,
     onPointerPet,
+    hitTest,
     onInputPulse,
     triggerHappyBurst,
     handleGameCommand,
@@ -2102,6 +2174,7 @@ export function createPetRigEngine({
       manualPeekEdge,
       autoPeekSecs,
       isHovering,
+      hitTestTainted,
       activeGame: gameCtrl.getActiveGame(),
       gameSnapshot: gameCtrl.getSnapshot(),
     }),

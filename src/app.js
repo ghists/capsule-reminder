@@ -1024,6 +1024,7 @@ function wireControllers() {
       petDockEl,
       petRigCanvasEl,
       petSpriteEl,
+      petInboxBadgeEl,
       petGameHudEl,
       petGameHudLabelEl,
       avatarSlotEl: document.getElementById("skin-avatar-slot"),
@@ -1269,9 +1270,10 @@ function wireControllers() {
     },
     onDragEnd: () => {
       skinMediaCtrl?.setPetDragging(false);
-      skinMediaCtrl?.onPetHover(isPointerInside && currentState === "idle");
+      skinMediaCtrl?.syncPetPassthrough?.();
     },
     isPetGameActive: () => skinMediaCtrl?.isPetGameActive?.() || false,
+    isPetHitAt: (clientX, clientY) => skinMediaCtrl?.hitTestPetClient?.(clientX, clientY) ?? true,
   });
 
   alertQueueCtrl = createAlertQueueController({
@@ -1393,10 +1395,16 @@ function wireWindowAndViewListeners() {
     let lastPetPtrX = null;
     let lastPetPtrY = null;
 
-    petDockEl.addEventListener("mouseenter", () => {
+    petDockEl.addEventListener("mouseenter", (e) => {
       if (isFloatingMode() || currentState !== "idle" || isDragging) return;
       lastPetPtrX = null;
       lastPetPtrY = null;
+      const syntheticZero = e.clientX === 0 && e.clientY === 0;
+      const hit = syntheticZero ? true : skinMediaCtrl?.hitTestPetClient?.(e.clientX, e.clientY) ?? true;
+      if (!hit) {
+        skinMediaCtrl?.onPetHover(false);
+        return;
+      }
       skinMediaCtrl?.onPetHover(true);
       if (skinMediaCtrl?.getPetTrigger() === "hover") {
         clearTimeout(hoverTimer);
@@ -1414,6 +1422,18 @@ function wireWindowAndViewListeners() {
       if (rect.width <= 0 || rect.height <= 0) return;
       const nx = (e.clientX - rect.left) / rect.width;
       const ny = (e.clientY - rect.top) / rect.height;
+      const hit = skinMediaCtrl?.isPetGameActive?.() || skinMediaCtrl?.hitTestPet?.(nx, ny);
+      if (!hit) {
+        lastPetPtrX = null;
+        lastPetPtrY = null;
+        if (hoverTimer) {
+          clearTimeout(hoverTimer);
+          hoverTimer = null;
+        }
+        skinMediaCtrl?.onPetHover(false);
+        return;
+      }
+      skinMediaCtrl?.onPetHover(true);
       const dist =
         lastPetPtrX === null ? 0 : Math.hypot(e.clientX - lastPetPtrX, e.clientY - lastPetPtrY);
       lastPetPtrX = e.clientX;
@@ -1453,12 +1473,20 @@ function wireWindowAndViewListeners() {
         }
         return;
       }
+      const syntheticZero = e.clientX === 0 && e.clientY === 0;
+      if (!syntheticZero && !skinMediaCtrl?.hitTestPetClient?.(e.clientX, e.clientY)) {
+        return;
+      }
       invoke("hide_pet_context_menu").catch(() => {});
       if (currentState === "idle") enterState("expand");
     });
 
     petDockEl.addEventListener("contextmenu", (e) => {
       if (currentState !== "idle" || isDragging) return;
+      const syntheticZero = e.clientX === 0 && e.clientY === 0;
+      if (!syntheticZero && !skinMediaCtrl?.hitTestPetClient?.(e.clientX, e.clientY)) {
+        return;
+      }
       e.preventDefault();
       e.stopPropagation();
       invoke("show_pet_context_menu").catch((err) => console.error("打开桌宠右键菜单失败", err));
@@ -1918,6 +1946,7 @@ async function init() {
     skinMediaCtrl?.setGameHidden?.(Boolean(event.payload?.hidden));
   });
   window.__capsulePetRigStats = () => skinMediaCtrl?.getPetRigStats?.() || null;
+  window.__capsulePetHitTest = (nx, ny) => skinMediaCtrl?.hitTestPet?.(nx, ny) ?? false;
   await listen("capsule://config-changed", (event) => {
     const prevFloating = isFloatingMode();
     const prevCountdown = isCountdownMode();

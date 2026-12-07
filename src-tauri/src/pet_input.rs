@@ -25,6 +25,12 @@ pub struct PetInputPulse {
     pub mouse_ny: f64,
     /// 鼠标位移是否刚刚发生变化
     pub mouse_moved: bool,
+    /// 当前光标是否位于桌宠主窗口矩形范围内（用于像素级贴图轮廓命中与透明区自动穿透）
+    pub cursor_in_win: bool,
+    /// 光标相对主窗口宽度的归一化 X（0.0 ~ 1.0；不在窗口内时为 -1.0）
+    pub win_nx: f64,
+    /// 光标相对主窗口高度的归一化 Y（0.0 ~ 1.0；不在窗口内时为 -1.0）
+    pub win_ny: f64,
     /// 左手键区新触发脉冲
     pub left_tap: bool,
     /// 右手键区新触发脉冲
@@ -260,16 +266,18 @@ pub fn spawn_pet_input_monitor(app: AppHandle) {
 
     #[cfg(windows)]
     tauri::async_runtime::spawn(async move {
-        use windows_sys::Win32::Foundation::POINT;
+        use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
         use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
-        use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetWindowRect};
 
         let mut prev_keys = vec![false; KEY_SLOT_TABLE.len()];
         let mut prev_generic_mods = [false; GENERIC_MOD_FALLBACKS.len()];
         let mut prev_mouse = [false; MOUSE_BUTTON_TABLE.len()];
         let mut needs_warmup = true;
         let mut last_cursor: Option<(i32, i32)> = None;
-        let mut cached_geom: Option<(f64, f64, f64, f64, f64, f64)> = None; // (cx, cy, mx, my, mw, mh)
+        let mut last_win_rect: Option<(i32, i32, i32, i32)> = None;
+        let mut last_in_win = false;
+        let mut cached_mon: Option<(f64, f64, f64, f64)> = None; // (mx, my, mw, mh)
         let mut geom_tick: u32 = 0;
 
         loop {
@@ -300,7 +308,9 @@ pub fn spawn_pet_input_monitor(app: AppHandle) {
                 prev_mouse.fill(false);
                 needs_warmup = true;
                 last_cursor = None;
-                cached_geom = None;
+                last_win_rect = None;
+                last_in_win = false;
+                cached_mon = None;
                 tokio::time::sleep(Duration::from_millis(450)).await;
                 continue;
             }
@@ -324,29 +334,41 @@ pub fn spawn_pet_input_monitor(app: AppHandle) {
                 continue;
             }
 
-            if geom_tick % 24 == 0 || cached_geom.is_none() {
-                if let Some(win) = app.get_webview_window("main") {
-                    if let (Ok(pos), Ok(size)) = (win.outer_position(), win.outer_size()) {
-                        let cx = pos.x as f64 + (size.width as f64) * 0.5;
-                        let cy = pos.y as f64 + (size.height as f64) * 0.5;
-                        let (mx, my, mw, mh) = win
-                            .current_monitor()
-                            .ok()
-                            .flatten()
-                            .or_else(|| win.primary_monitor().ok().flatten())
-                            .map(|m| {
-                                let mp = m.position();
-                                let ms = m.size();
-                                (
-                                    mp.x as f64,
-                                    mp.y as f64,
-                                    (ms.width as f64).max(1.0),
-                                    (ms.height as f64).max(1.0),
-                                )
-                            })
-                            .unwrap_or((0.0, 0.0, 1920.0, 1080.0));
-                        cached_geom = Some((cx, cy, mx, my, mw, mh));
+            // 实时读取主窗口物理外框（Win32 GetWindowRect 微秒级无阻塞，确保自动贴边/拖拽后像素命中零偏差）
+            let mut win_rect: Option<(i32, i32, i32, i32)> = None;
+            if let Some(win) = app.get_webview_window("main") {
+                if let Ok(hwnd) = win.hwnd() {
+                    let mut wr = RECT {
+                        left: 0,
+                        top: 0,
+                        right: 0,
+                        bottom: 0,
+                    };
+                    if unsafe { GetWindowRect(hwnd.0 as HWND, &mut wr) } != 0
+                        && wr.right > wr.left
+                        && wr.bottom > wr.top
+                    {
+                        win_rect = Some((wr.left, wr.top, wr.right, wr.bottom));
                     }
+                }
+                if geom_tick % 24 == 0 || cached_mon.is_none() {
+                    let mon = win
+                        .current_monitor()
+                        .ok()
+                        .flatten()
+                        .or_else(|| win.primary_monitor().ok().flatten())
+                        .map(|m| {
+                            let mp = m.position();
+                            let ms = m.size();
+                            (
+                                mp.x as f64,
+                                mp.y as f64,
+                                (ms.width as f64).max(1.0),
+                                (ms.height as f64).max(1.0),
+                            )
+                        })
+                        .unwrap_or((0.0, 0.0, 1920.0, 1080.0));
+                    cached_mon = Some(mon);
                 }
             }
             geom_tick = geom_tick.wrapping_add(1);
@@ -456,29 +478,55 @@ pub fn spawn_pet_input_monitor(app: AppHandle) {
             let mouse_x2 = mouse_down_arr[4];
             let mouse_tap = !mouse_taps.is_empty();
 
+            let (cursor_in_win, win_nx, win_ny) = if cursor_ok {
+                if let Some((wl, wt, wr, wb)) = win_rect {
+                    if pt.x >= wl && pt.x < wr && pt.y >= wt && pt.y < wb {
+                        let w = (wr - wl).max(1) as f64;
+                        let h = (wb - wt).max(1) as f64;
+                        (
+                            true,
+                            ((pt.x - wl) as f64 / w).clamp(0.0, 1.0),
+                            ((pt.y - wt) as f64 / h).clamp(0.0, 1.0),
+                        )
+                    } else {
+                        (false, -1.0, -1.0)
+                    }
+                } else {
+                    (false, -1.0, -1.0)
+                }
+            } else {
+                (false, -1.0, -1.0)
+            };
+
+            let move_thresh = if cursor_in_win || last_in_win { 1 } else { 3 };
             let cursor_moved = if cursor_ok {
                 match last_cursor {
-                    Some((lx, ly)) => (pt.x - lx).abs() >= 3 || (pt.y - ly).abs() >= 3,
+                    Some((lx, ly)) => (pt.x - lx).abs() >= move_thresh || (pt.y - ly).abs() >= move_thresh,
                     None => true,
                 }
             } else {
                 false
             };
+            let win_rect_changed = win_rect != last_win_rect;
+            let in_win_changed = cursor_in_win != last_in_win;
 
-            if cursor_moved || keys_changed || mouse_tap || mouse_changed {
+            if cursor_moved || in_win_changed || win_rect_changed || keys_changed || mouse_tap || mouse_changed {
                 if cursor_ok {
                     last_cursor = Some((pt.x, pt.y));
                 }
+                last_win_rect = win_rect;
+                last_in_win = cursor_in_win;
+
                 let (look_x, look_y, mouse_nx, mouse_ny) = if cursor_ok {
-                    if let Some((cx, cy, mx, my, mw, mh)) = cached_geom {
-                        let dx = ((pt.x as f64 - cx) / 520.0).clamp(-1.0, 1.0);
-                        let dy = ((pt.y as f64 - cy) / 420.0).clamp(-1.0, 1.0);
-                        let nx = ((pt.x as f64 - mx) / mw).clamp(0.0, 1.0);
-                        let ny = ((pt.y as f64 - my) / mh).clamp(0.0, 1.0);
-                        (dx, dy, nx, ny)
-                    } else {
-                        (0.0, 0.0, 0.5, 0.5)
-                    }
+                    let (cx, cy) = win_rect
+                        .map(|(wl, wt, wr, wb)| ((wl + wr) as f64 * 0.5, (wt + wb) as f64 * 0.5))
+                        .unwrap_or((960.0, 540.0));
+                    let (mx, my, mw, mh) = cached_mon.unwrap_or((0.0, 0.0, 1920.0, 1080.0));
+                    let dx = ((pt.x as f64 - cx) / 520.0).clamp(-1.0, 1.0);
+                    let dy = ((pt.y as f64 - cy) / 420.0).clamp(-1.0, 1.0);
+                    let nx = ((pt.x as f64 - mx) / mw).clamp(0.0, 1.0);
+                    let ny = ((pt.y as f64 - my) / mh).clamp(0.0, 1.0);
+                    (dx, dy, nx, ny)
                 } else {
                     (0.0, 0.0, 0.5, 0.5)
                 };
@@ -491,6 +539,9 @@ pub fn spawn_pet_input_monitor(app: AppHandle) {
                         mouse_nx,
                         mouse_ny,
                         mouse_moved: cursor_moved,
+                        cursor_in_win,
+                        win_nx,
+                        win_ny,
                         left_tap,
                         right_tap,
                         mouse_tap,

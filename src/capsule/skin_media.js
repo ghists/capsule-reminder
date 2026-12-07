@@ -17,6 +17,7 @@ export function createSkinMediaController({
     petDockEl,
     petRigCanvasEl,
     petSpriteEl,
+    petInboxBadgeEl,
     petGameHudEl,
     petGameHudLabelEl,
     avatarSlotEl,
@@ -24,6 +25,204 @@ export function createSkinMediaController({
     skinStyleEl,
     skinListEl,
   } = elements;
+
+  let currentSkin = null;
+  let currentPetPose = "idle";
+  let spritePeekPreview = "none";
+  let rigVisualPeek = "none";
+  let gameHidden = false;
+  let petDragging = false;
+  let petHoverActive = false;
+  let lastSentPassthrough = null;
+  let lastHitOver = false;
+  let peekRecheckTimer = null;
+  const lastCursorWin = { inWin: false, nx: -1, ny: -1 };
+
+  // 单图精灵 64x64 离屏透明通道掩码（仅图片切换时烘焙一次，零运行时 Canvas 开销）
+  const SPRITE_MASK_DIM = 64;
+  let spriteMaskSrc = "";
+  let spriteAlphaMask = null;
+
+  function bakeSpriteAlphaMask() {
+    if (!petSpriteEl || !petSpriteEl.complete || !petSpriteEl.naturalWidth || !petSpriteEl.naturalHeight) {
+      return;
+    }
+    if (spriteMaskSrc === petSpriteEl.src && spriteAlphaMask) return;
+    try {
+      const off = document.createElement("canvas");
+      off.width = SPRITE_MASK_DIM;
+      off.height = SPRITE_MASK_DIM;
+      const octx = off.getContext("2d", { willReadFrequently: true });
+      if (!octx) return;
+      const pad = 2; // 对应 .pet-dock 的 6px padding 比例
+      const avail = SPRITE_MASK_DIM - pad * 2;
+      const nw = petSpriteEl.naturalWidth;
+      const nh = petSpriteEl.naturalHeight;
+      const scale = Math.min(avail / nw, avail / nh);
+      const dw = nw * scale;
+      const dh = nh * scale;
+      const dx = (SPRITE_MASK_DIM - dw) * 0.5;
+      const dy = (SPRITE_MASK_DIM - dh) * 0.5;
+      octx.clearRect(0, 0, SPRITE_MASK_DIM, SPRITE_MASK_DIM);
+      octx.drawImage(petSpriteEl, dx, dy, dw, dh);
+      const pixels = octx.getImageData(0, 0, SPRITE_MASK_DIM, SPRITE_MASK_DIM).data;
+      const mask = new Uint8Array(SPRITE_MASK_DIM * SPRITE_MASK_DIM);
+      for (let i = 0; i < mask.length; i++) {
+        mask[i] = pixels[i * 4 + 3];
+      }
+      spriteAlphaMask = mask;
+      spriteMaskSrc = petSpriteEl.src;
+    } catch {
+      spriteAlphaMask = null;
+      spriteMaskSrc = "";
+    }
+  }
+
+  petSpriteEl?.addEventListener("load", () => {
+    bakeSpriteAlphaMask();
+    syncPetPassthrough();
+  });
+
+  function hitTestSprite(normX, normY) {
+    if (!petSpriteEl || petSpriteEl.hidden) return false;
+    if (!Number.isFinite(normX) || !Number.isFinite(normY)) return false;
+    if (normX < 0 || normX > 1 || normY < 0 || normY > 1) return false;
+    if (!spriteAlphaMask) {
+      bakeSpriteAlphaMask();
+      if (!spriteAlphaMask) return true;
+    }
+    const peek = capsuleEl?.dataset?.petPeek || "none";
+    const flipped =
+      capsuleEl?.dataset?.edge === "left" && capsuleEl?.dataset?.petFlip !== "false";
+    const flipX = flipped ? -1 : 1;
+    let dx = normX - 0.5;
+    let dy = normY - 0.5;
+
+    if (peek === "right") {
+      const tx = lastHitOver ? 0.30 : 0.42;
+      const rad = ((lastHitOver ? 18 : 24) * Math.PI) / 180; // CSS 为 -24deg/-18deg，逆旋转取正
+      dx -= tx;
+      const c = Math.cos(rad);
+      const s = Math.sin(rad);
+      const rx = dx * c - dy * s;
+      const ry = dx * s + dy * c;
+      dx = rx;
+      dy = ry;
+    } else if (peek === "left") {
+      const tx = lastHitOver ? -0.30 : -0.42;
+      const rad = (-(lastHitOver ? 18 : 24) * Math.PI) / 180; // CSS 为 +24deg/+18deg，逆旋转取负
+      dx *= flipX;
+      dx -= tx;
+      const c = Math.cos(rad);
+      const s = Math.sin(rad);
+      const rx = dx * c - dy * s;
+      const ry = dx * s + dy * c;
+      dx = rx;
+      dy = ry;
+    } else {
+      dx *= flipX;
+    }
+
+    const ux = dx + 0.5;
+    const uy = dy + 0.5;
+    if (ux < 0 || ux > 1 || uy < 0 || uy > 1) return false;
+    const cx = Math.max(0, Math.min(SPRITE_MASK_DIM - 1, Math.round(ux * (SPRITE_MASK_DIM - 1))));
+    const cy = Math.max(0, Math.min(SPRITE_MASK_DIM - 1, Math.round(uy * (SPRITE_MASK_DIM - 1))));
+    for (let oy = -1; oy <= 1; oy++) {
+      const py = cy + oy;
+      if (py < 0 || py >= SPRITE_MASK_DIM) continue;
+      for (let ox = -1; ox <= 1; ox++) {
+        const px = cx + ox;
+        if (px < 0 || px >= SPRITE_MASK_DIM) continue;
+        if (spriteAlphaMask[py * SPRITE_MASK_DIM + px] >= 24) return true;
+      }
+    }
+    return false;
+  }
+
+  function isPointInElementNorm(el, normX, normY, padPx = 3) {
+    if (!el || el.hidden || !petDockEl) return false;
+    const dockRect = petDockEl.getBoundingClientRect();
+    if (dockRect.width <= 0 || dockRect.height <= 0) return false;
+    const r = el.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return false;
+    const px = dockRect.left + normX * dockRect.width;
+    const py = dockRect.top + normY * dockRect.height;
+    return px >= r.left - padPx && px <= r.right + padPx && py >= r.top - padPx && py <= r.bottom + padPx;
+  }
+
+  function hitTestPet(normX, normY) {
+    if (!isPetMode()) return false;
+    if (isPetGameActive()) return true;
+    if (!Number.isFinite(normX) || !Number.isFinite(normY)) return false;
+    if (normX < 0 || normX > 1 || normY < 0 || normY > 1) return false;
+    if (isPointInElementNorm(petGameHudEl, normX, normY, 3)) return true;
+    if (isPointInElementNorm(petInboxBadgeEl, normX, normY, 4)) return true;
+    if (isRigMode()) {
+      return Boolean(petRigEngine?.hitTest?.(normX, normY));
+    }
+    return hitTestSprite(normX, normY);
+  }
+
+  function hitTestPetClient(clientX, clientY) {
+    if (!petDockEl || !isPetMode()) return false;
+    const rect = petDockEl.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return false;
+    const nx = (clientX - rect.left) / rect.width;
+    const ny = (clientY - rect.top) / rect.height;
+    return hitTestPet(nx, ny);
+  }
+
+  function pushPetPassthrough(enabled) {
+    const next = Boolean(enabled);
+    if (next === lastSentPassthrough) return;
+    lastSentPassthrough = next;
+    invoke("set_pet_passthrough", { enabled: next }).catch(() => {});
+  }
+
+  function syncPetPassthrough() {
+    const floating = Boolean(getCurrentConfig()?.ui?.floating_mode);
+    const resizing = capsuleEl?.dataset?.petResizing === "true";
+    const eligible =
+      isPetMode() && getCurrentState() === "idle" && !floating && !resizing && !gameHidden;
+    if (!eligible) {
+      lastSentPassthrough = null;
+      if (lastHitOver) {
+        lastHitOver = false;
+        onPetHover(false);
+      }
+      return;
+    }
+
+    if (petDragging || isPetGameActive()) {
+      pushPetPassthrough(false);
+      return;
+    }
+
+    if (!lastCursorWin.inWin) {
+      if (lastHitOver) {
+        lastHitOver = false;
+        onPetHover(false);
+      }
+      pushPetPassthrough(true);
+      return;
+    }
+
+    const hit = hitTestPet(lastCursorWin.nx, lastCursorWin.ny);
+    if (hit !== lastHitOver) {
+      lastHitOver = hit;
+      onPetHover(hit);
+    }
+    pushPetPassthrough(!hit);
+  }
+
+  function schedulePeekPassthroughRecheck() {
+    if (peekRecheckTimer) clearTimeout(peekRecheckTimer);
+    peekRecheckTimer = setTimeout(() => {
+      peekRecheckTimer = null;
+      syncPetPassthrough();
+    }, 340);
+  }
 
   function syncGameHudUi(snap) {
     const active = Boolean(snap?.activeGame);
@@ -36,13 +235,8 @@ export function createSkinMediaController({
     if (petGameHudLabelEl && active) {
       petGameHudLabelEl.textContent = snap.activeLabel || "互动中";
     }
+    syncPetPassthrough();
   }
-
-  let currentSkin = null;
-  let currentPetPose = "idle";
-  let spritePeekPreview = "none";
-  let rigVisualPeek = "none";
-  let gameHidden = false;
 
   const petRigEngine = petRigCanvasEl
     ? createPetRigEngine({
@@ -53,6 +247,7 @@ export function createSkinMediaController({
         onVisualPeekChange: (edge) => {
           rigVisualPeek = edge === "left" || edge === "right" ? edge : "none";
           syncPetPeekAttr();
+          schedulePeekPassthroughRecheck();
         },
         onGameStateChange: (snap) => {
           syncGameHudUi(snap);
@@ -111,11 +306,13 @@ export function createSkinMediaController({
   }
 
   function syncPetRigVisibility() {
-    if (!petRigEngine) return;
-    const floating = Boolean(getCurrentConfig()?.ui?.floating_mode);
-    const resizing = capsuleEl?.dataset?.petResizing === "true";
-    const showRig = isRigMode() && getCurrentState() === "idle" && !floating && !resizing && !gameHidden;
-    petRigEngine.setVisible(showRig);
+    if (petRigEngine) {
+      const floating = Boolean(getCurrentConfig()?.ui?.floating_mode);
+      const resizing = capsuleEl?.dataset?.petResizing === "true";
+      const showRig = isRigMode() && getCurrentState() === "idle" && !floating && !resizing && !gameHidden;
+      petRigEngine.setVisible(showRig);
+    }
+    syncPetPassthrough();
   }
 
   function setGameHidden(hidden) {
@@ -199,11 +396,16 @@ export function createSkinMediaController({
 
     const src = convertFileSrc(path);
     if (petSpriteEl.src !== src) {
+      spriteMaskSrc = "";
+      spriteAlphaMask = null;
       petSpriteEl.src = src;
+    } else if (petSpriteEl.complete) {
+      bakeSpriteAlphaMask();
     }
     petSpriteEl.hidden = false;
     petDockEl.hidden = false;
     syncPetPeekAttr();
+    syncPetPassthrough();
   }
 
   function setPetPose(pose = "idle") {
@@ -219,10 +421,13 @@ export function createSkinMediaController({
   }
 
   function onPetHover(inside) {
+    const next = Boolean(inside);
+    if (next === petHoverActive) return;
+    petHoverActive = next;
     if (isRigMode()) {
-      petRigEngine?.onPointerHover(inside);
+      petRigEngine?.onPointerHover(next);
     }
-    setPetPose(inside ? "hover" : "idle");
+    setPetPose(next ? "hover" : "idle");
   }
 
   function onPetPointerMove(normX, normY, moveDistPx) {
@@ -232,17 +437,25 @@ export function createSkinMediaController({
   }
 
   function setPetDragging(dragging) {
+    petDragging = Boolean(dragging);
     if (isRigMode()) {
-      petRigEngine?.setDragging(dragging);
+      petRigEngine?.setDragging(petDragging);
     }
-    if (dragging) {
+    if (petDragging) {
       setPetPose("drag");
     }
+    syncPetPassthrough();
   }
 
   function onPetInputPulse(pulse) {
     if (isRigMode()) {
       petRigEngine?.onInputPulse(pulse);
+    }
+    if (pulse && typeof pulse.cursor_in_win === "boolean") {
+      lastCursorWin.inWin = pulse.cursor_in_win;
+      lastCursorWin.nx = Number.isFinite(pulse.win_nx) ? pulse.win_nx : -1;
+      lastCursorWin.ny = Number.isFinite(pulse.win_ny) ? pulse.win_ny : -1;
+      syncPetPassthrough();
     }
   }
 
@@ -279,7 +492,12 @@ export function createSkinMediaController({
   }
 
   function getPetRigStats() {
-    return petRigEngine?.getStats() || null;
+    const base = petRigEngine?.getStats() || null;
+    if (!base) return null;
+    return {
+      ...base,
+      passthrough: lastSentPassthrough,
+    };
   }
 
   function handlePetGameCommand(payload) {
@@ -472,10 +690,13 @@ export function createSkinMediaController({
     setPetPose,
     onPetHover,
     onPetPointerMove,
+    hitTestPet,
+    hitTestPetClient,
     setPetDragging,
     onPetInputPulse,
     syncPetRigVisibility,
     syncPetRuntimeConfig,
+    syncPetPassthrough,
     setGameHidden,
     setPetPeekPreview,
     triggerPetEmote,

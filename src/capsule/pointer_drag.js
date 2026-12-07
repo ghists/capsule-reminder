@@ -15,6 +15,7 @@ export function setupPointerDrag({
   onDragStart,
   onDragEnd,
   isPetGameActive = null,
+  isPetHitAt = null,
 }) {
   let active = false;
   let started = false;
@@ -34,6 +35,13 @@ export function setupPointerDrag({
     if (getCurrentState() === "idle") {
       if (isPetGameActive?.() || target.closest("#pet-game-hud")) return;
       if (!target.closest("#edge-pill, #pet-dock, #capsule")) return;
+      if (
+        capsuleEl.dataset.idleMode === "pet" &&
+        typeof isPetHitAt === "function" &&
+        !isPetHitAt(e.clientX, e.clientY)
+      ) {
+        return;
+      }
     } else {
       const onHandle = Boolean(target.closest("#drag-handle"));
       if (!onHandle) {
