@@ -134,11 +134,15 @@ export function createPetRigEngine({
   canvasEl,
   convertFileSrc,
   onAutoPeekChange = null,
+  onVisualPeekChange = null,
   onGameStateChange = null,
 }) {
   const ctx = canvasEl ? canvasEl.getContext("2d") : null;
   const gameCtrl = createPetGameController({
-    onStateChange: (snap) => onGameStateChange?.(snap),
+    onStateChange: (snap) => {
+      syncVisualPeekEdge();
+      onGameStateChange?.(snap);
+    },
   });
   let lastStageCssW = 248;
   let lastStageCssH = 242;
@@ -196,6 +200,22 @@ export function createPetRigEngine({
   let peekVisualEdge = "right";
   let peekAmount = 0;
   let peekHover = 0;
+  let lastReportedVisualPeek = "none";
+
+  function computeVisualPeekEdge() {
+    if (!layers.length || gameCtrl.isActive()) return "none";
+    if (peekPreviewEdge !== "none") return peekPreviewEdge;
+    if (manualPeekEdge !== "none") return manualPeekEdge;
+    if (autoPeekActive) return peekVisualEdge;
+    return "none";
+  }
+
+  function syncVisualPeekEdge() {
+    const next = computeVisualPeekEdge();
+    if (next === lastReportedVisualPeek) return;
+    lastReportedVisualPeek = next;
+    onVisualPeekChange?.(next);
+  }
 
   // 65% 键盘按压状态与小白鼠联动状态
   const keyPress = new Float32Array(KEYBOARD_65_KEYS.length);
@@ -301,6 +321,7 @@ export function createPetRigEngine({
         : Boolean(rigData.showPaws && rigData.paws);
     const sig = `${wantDesk ? 1 : 0}:${rigData.layers.length}:${rigData.layers.map((l) => `${l.name}:${l.resolved_path}`).join("|")}`;
     if (sig === rigSig && layers.length > 0) {
+      syncVisualPeekEdge();
       return true;
     }
 
@@ -430,6 +451,7 @@ export function createPetRigEngine({
     autoPeekActive = false;
     peekPreviewEdge = "none";
     peekAmount = manualPeekEdge !== "none" ? 1 : 0;
+    syncVisualPeekEdge();
     if (visible) ensureRunning();
     return layers.length > 0;
   }
@@ -450,6 +472,7 @@ export function createPetRigEngine({
     zzzParticles.length = 0;
     bubbles.length = 0;
     mouseBadges.length = 0;
+    syncVisualPeekEdge();
     if (ctx && canvasEl) {
       ctx.clearRect(0, 0, canvasEl.width, canvasEl.height);
     }
@@ -527,6 +550,7 @@ export function createPetRigEngine({
         autoPeekActive = false;
         peekAmount = manualPeekEdge !== "none" ? 1 : 0;
       }
+      syncVisualPeekEdge();
       stop();
     }
   }
@@ -536,6 +560,7 @@ export function createPetRigEngine({
     autoPeekActive = false;
     earTwitchL = Math.max(earTwitchL, 0.72);
     earTwitchR = Math.max(earTwitchR, 0.72);
+    syncVisualPeekEdge();
     if (typeof onAutoPeekChange === "function") {
       Promise.resolve(onAutoPeekChange(false)).catch(() => {});
     }
@@ -564,6 +589,7 @@ export function createPetRigEngine({
         earTwitchR = Math.max(earTwitchR, 0.75);
       }
       lastActivityAt = performance.now();
+      syncVisualPeekEdge();
     }
   }
 
@@ -724,6 +750,7 @@ export function createPetRigEngine({
         }
       }
     }
+    syncVisualPeekEdge();
   }
 
   function triggerEmote(emote) {
@@ -1501,16 +1528,20 @@ export function createPetRigEngine({
       peekVisualEdge = dockEdge;
       bubbles.length = 0;
       mouseBadges.length = 0;
+      syncVisualPeekEdge();
       if (typeof onAutoPeekChange === "function") {
         Promise.resolve(onAutoPeekChange(true))
           .then((resolvedEdge) => {
             if (autoPeekActive && (resolvedEdge === "left" || resolvedEdge === "right")) {
               peekVisualEdge = resolvedEdge;
+              syncVisualPeekEdge();
             }
           })
           .catch(() => {});
       }
     }
+
+    syncVisualPeekEdge();
 
     const wantPeek = !gameActive && (peekPreviewEdge !== "none" || manualPeekEdge !== "none" || autoPeekActive) ? 1 : 0;
     const peekAnimating = Math.abs(wantPeek - peekAmount) > 0.004 || Math.abs((isHovering && wantPeek ? 1 : 0) - peekHover) > 0.01;

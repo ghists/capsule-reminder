@@ -190,31 +190,103 @@ body {
   filter: none;
 }
 
+/* 桌宠提醒红点 / 未读感叹号角标：紧贴桌宠上侧耳朵并随贴边探头丝滑跟随 */
 .pet-inbox-badge {
   position: absolute;
-  top: 4px;
-  left: 6px;
-  min-width: 18px;
-  height: 18px;
+  top: 20%;
+  left: 70%;
+  z-index: 3;
+  box-sizing: border-box;
+  min-width: 20px;
+  height: 20px;
   padding: 0 5px;
   border-radius: 999px;
+  border: 2px solid rgba(255, 255, 255, 0.94);
   background: var(--accent-color);
   color: #ffffff;
-  font-size: 11px;
-  font-weight: 700;
-  line-height: 18px;
+  font-size: 11.5px;
+  font-weight: 800;
+  line-height: 16px;
   text-align: center;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+  transform: translate(-50%, -50%);
+  box-shadow: 0 2px 7px rgba(0, 0, 0, 0.38);
   pointer-events: none;
+  transition:
+    left 0.28s cubic-bezier(0.22, 1, 0.36, 1),
+    top 0.28s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.16s ease;
 }
 
-#capsule[data-edge="left"] .pet-inbox-badge {
-  left: auto;
-  right: 6px;
+/* 15 层骨骼桌宠：正常坐姿紧贴猫耳外侧上方，随有无键鼠桌面微调高度 */
+#capsule[data-pet-kind="rig"] .pet-inbox-badge {
+  left: 69%;
+  top: 21%;
+}
+
+#capsule[data-pet-kind="rig"][data-pet-desk="false"] .pet-inbox-badge {
+  left: 72%;
+  top: 14%;
+}
+
+/* 15 层骨骼桌宠：贴边探头时紧贴探出的上侧猫耳外沿（支持手动与自动探头） */
+#capsule[data-pet-kind="rig"][data-pet-peek="right"] .pet-inbox-badge {
+  left: 73%;
+  top: 31%;
+}
+
+#capsule[data-pet-kind="rig"][data-pet-peek="right"] .pet-dock:hover .pet-inbox-badge {
+  left: 69%;
+}
+
+#capsule[data-pet-kind="rig"][data-pet-peek="left"] .pet-inbox-badge {
+  left: 27%;
+  top: 31%;
+}
+
+#capsule[data-pet-kind="rig"][data-pet-peek="left"] .pet-dock:hover .pet-inbox-badge {
+  left: 31%;
+}
+
+/* 单图桌宠：正常态与贴边探头态紧贴角色头顶边缘 */
+#capsule[data-pet-kind="sprite"] .pet-inbox-badge {
+  left: 74%;
+  top: 18%;
+}
+
+#capsule[data-pet-kind="sprite"][data-edge="left"] .pet-inbox-badge {
+  left: 26%;
+  top: 18%;
+}
+
+#capsule[data-pet-kind="sprite"][data-pet-peek="right"] .pet-inbox-badge {
+  left: 70%;
+  top: 26%;
+}
+
+#capsule[data-pet-kind="sprite"][data-pet-peek="left"] .pet-inbox-badge {
+  left: 30%;
+  top: 26%;
+}
+
+/* 互动小游戏进行中暂隐角标，避免遮挡游戏画面与顶部退出胶囊 */
+#capsule[data-pet-game]:not([data-pet-game=""]) .pet-inbox-badge {
+  opacity: 0;
 }
 
 .pet-inbox-badge.is-missed {
   background: var(--danger-color, #ef4444);
+  box-shadow: 0 2px 8px rgba(239, 68, 68, 0.56);
+  animation: pet-badge-pulse 1.8s ease-in-out infinite;
+}
+
+@keyframes pet-badge-pulse {
+  0%,
+  100% {
+    transform: translate(-50%, -50%) scale(1);
+  }
+  50% {
+    transform: translate(-50%, -50%) scale(1.12);
+  }
 }
 
 /* 桌宠互动小游戏极简右上角退出药丸（仅游戏中显示） */

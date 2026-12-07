@@ -38,12 +38,22 @@ export function createSkinMediaController({
     }
   }
 
+  let currentSkin = null;
+  let currentPetPose = "idle";
+  let spritePeekPreview = "none";
+  let rigVisualPeek = "none";
+  let gameHidden = false;
+
   const petRigEngine = petRigCanvasEl
     ? createPetRigEngine({
         canvasEl: petRigCanvasEl,
         convertFileSrc,
         onAutoPeekChange: (active) =>
           invoke("set_pet_auto_peek", { active: Boolean(active) }).catch(() => "none"),
+        onVisualPeekChange: (edge) => {
+          rigVisualPeek = edge === "left" || edge === "right" ? edge : "none";
+          syncPetPeekAttr();
+        },
         onGameStateChange: (snap) => {
           syncGameHudUi(snap);
           onPetGameStateChange?.(snap);
@@ -51,14 +61,27 @@ export function createSkinMediaController({
       })
     : null;
 
-  let currentSkin = null;
-  let currentPetPose = "idle";
-  let spritePeekPreview = "none";
-  let gameHidden = false;
-
-  function syncSpritePeekAttr() {
+  function syncPetPeekAttr() {
     if (!capsuleEl) return;
     const uiCfg = getCurrentConfig()?.ui || {};
+    const layout = currentSkin?.manifest?.layout || {};
+    if (isRigMode()) {
+      const effective =
+        spritePeekPreview !== "none"
+          ? spritePeekPreview
+          : petRigEngine?.hasRig?.()
+            ? rigVisualPeek
+            : uiCfg.pet_peek_edge === "left" || uiCfg.pet_peek_edge === "right"
+              ? uiCfg.pet_peek_edge
+              : "none";
+      capsuleEl.dataset.petPeek = effective;
+      const baseDesk =
+        typeof layout.pet_show_desk === "boolean"
+          ? layout.pet_show_desk
+          : Boolean(currentSkin?.assets?.pet_rig?.showPaws && currentSkin?.assets?.pet_rig?.paws);
+      capsuleEl.dataset.petDesk = baseDesk && uiCfg.pet_show_desk !== false ? "true" : "false";
+      return;
+    }
     const effective =
       spritePeekPreview !== "none"
         ? spritePeekPreview
@@ -66,6 +89,7 @@ export function createSkinMediaController({
           ? uiCfg.pet_peek_edge
           : "none";
     capsuleEl.dataset.petPeek = effective;
+    capsuleEl.dataset.petDesk = "false";
   }
 
   function isRigMode() {
@@ -108,6 +132,9 @@ export function createSkinMediaController({
       capsuleEl.dataset.idleMode = "pill";
       capsuleEl.dataset.petKind = "none";
       capsuleEl.dataset.petPose = "idle";
+      capsuleEl.dataset.petPeek = "none";
+      capsuleEl.dataset.petDesk = "false";
+      rigVisualPeek = "none";
       petDockEl.hidden = true;
       petSpriteEl.hidden = true;
       petSpriteEl.removeAttribute("src");
@@ -143,6 +170,8 @@ export function createSkinMediaController({
         manualPeekEdge: uiCfg.pet_peek_edge || "none",
         dockEdge: uiCfg.dock_edge === "left" ? "left" : "right",
       });
+      rigVisualPeek = petRigEngine.getStats()?.peekEdge || "none";
+      syncPetPeekAttr();
       syncPetRigVisibility();
       return;
     }
@@ -174,7 +203,7 @@ export function createSkinMediaController({
     }
     petSpriteEl.hidden = false;
     petDockEl.hidden = false;
-    syncSpritePeekAttr();
+    syncPetPeekAttr();
   }
 
   function setPetPose(pose = "idle") {
@@ -228,7 +257,7 @@ export function createSkinMediaController({
       manualPeekEdge: uiCfg.pet_peek_edge || "none",
       dockEdge: uiCfg.dock_edge === "left" ? "left" : "right",
     });
-    syncSpritePeekAttr();
+    syncPetPeekAttr();
     syncPetRigVisibility();
   }
 
@@ -236,7 +265,7 @@ export function createSkinMediaController({
     const norm = edge === "left" || edge === "right" ? edge : "none";
     spritePeekPreview = norm;
     petRigEngine?.setPeekPreview?.(norm);
-    syncSpritePeekAttr();
+    syncPetPeekAttr();
   }
 
   function triggerPetEmote(emote) {
