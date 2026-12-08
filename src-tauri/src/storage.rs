@@ -448,6 +448,31 @@ pub fn atomic_write_json<T: Serialize + ?Sized>(path: &Path, value: &T) -> Resul
     ))
 }
 
+/// 读取桌宠互动存档（亲密度、小鱼干、高分与解锁皇冠；文件不存在时返回 None 以便前端首次平滑迁移旧 localStorage）
+pub fn load_pet_progress(data_dir: &Path) -> Option<serde_json::Value> {
+    let path = data_dir.join("pet_progress.json");
+    let raw = std::fs::read_to_string(&path).ok()?;
+    let trimmed = raw.trim_start_matches('\u{feff}').trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let val: serde_json::Value = serde_json::from_str(trimmed).ok()?;
+    if val.is_object() {
+        Some(val)
+    } else {
+        None
+    }
+}
+
+/// 原子保存桌宠互动存档到数据目录 pet_progress.json
+pub fn save_pet_progress(data_dir: &Path, progress: &serde_json::Value) -> Result<(), String> {
+    if !progress.is_object() {
+        return Err("桌宠互动存档必须为 JSON 对象".to_string());
+    }
+    let path = data_dir.join("pet_progress.json");
+    atomic_write_json(&path, progress)
+}
+
 /// 读取用户配置，不存在时使用隐私优先的首次引导默认 config.json
 pub fn load_config(data_dir: &Path) -> Result<Config, String> {
     let cfg_path = data_dir.join("config.json");

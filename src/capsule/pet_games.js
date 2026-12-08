@@ -96,41 +96,94 @@ function defaultProgress() {
   };
 }
 
-export function loadPetGameProgress() {
+let syncInvokeFn = null;
+let diskSaveTimer = null;
+
+export function normalizePetGameProgress(parsed) {
   const base = defaultProgress();
+  if (!parsed || typeof parsed !== "object") return base;
+  return {
+    affinity: Math.max(0, Math.floor(Number(parsed.affinity) || 0)),
+    treatsFed: Math.max(0, Math.floor(Number(parsed.treatsFed) || 0)),
+    fishSnacks: Math.max(0, Math.floor(Number(parsed.fishSnacks) ?? 3)),
+    laserBestCombo: Math.max(0, Math.floor(Number(parsed.laserBestCombo) || 0)),
+    fishCaught: Math.max(0, Math.floor(Number(parsed.fishCaught) || 0)),
+    fishDex: {
+      crucian: Math.max(0, Math.floor(Number(parsed.fishDex?.crucian) || 0)),
+      salmon: Math.max(0, Math.floor(Number(parsed.fishDex?.salmon) || 0)),
+      lobster: Math.max(0, Math.floor(Number(parsed.fishDex?.lobster) || 0)),
+      crown: Math.max(0, Math.floor(Number(parsed.fishDex?.crown) || 0)),
+    },
+    whackBestScore: Math.max(0, Math.floor(Number(parsed.whackBestScore) || 0)),
+    crownUnlocked: Boolean(parsed.crownUnlocked),
+    wearCrown: Boolean(parsed.wearCrown && parsed.crownUnlocked),
+    lastFlavor: TREAT_FLAVORS[parsed.lastFlavor] ? parsed.lastFlavor : "tuna",
+  };
+}
+
+function hasMeaningfulProgress(p) {
+  return (
+    p.affinity > 0 ||
+    p.treatsFed > 0 ||
+    p.fishCaught > 0 ||
+    p.laserBestCombo > 0 ||
+    p.whackBestScore > 0 ||
+    p.crownUnlocked ||
+    p.fishSnacks !== 3
+  );
+}
+
+export function setPetGameProgressSyncInvoke(invokeFn) {
+  syncInvokeFn = typeof invokeFn === "function" ? invokeFn : null;
+}
+
+export function loadPetGameProgress() {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return base;
-    const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== "object") return base;
-    return {
-      affinity: Math.max(0, Math.floor(Number(parsed.affinity) || 0)),
-      treatsFed: Math.max(0, Math.floor(Number(parsed.treatsFed) || 0)),
-      fishSnacks: Math.max(0, Math.floor(Number(parsed.fishSnacks) ?? 3)),
-      laserBestCombo: Math.max(0, Math.floor(Number(parsed.laserBestCombo) || 0)),
-      fishCaught: Math.max(0, Math.floor(Number(parsed.fishCaught) || 0)),
-      fishDex: {
-        crucian: Math.max(0, Math.floor(Number(parsed.fishDex?.crucian) || 0)),
-        salmon: Math.max(0, Math.floor(Number(parsed.fishDex?.salmon) || 0)),
-        lobster: Math.max(0, Math.floor(Number(parsed.fishDex?.lobster) || 0)),
-        crown: Math.max(0, Math.floor(Number(parsed.fishDex?.crown) || 0)),
-      },
-      whackBestScore: Math.max(0, Math.floor(Number(parsed.whackBestScore) || 0)),
-      crownUnlocked: Boolean(parsed.crownUnlocked),
-      wearCrown: Boolean(parsed.wearCrown && parsed.crownUnlocked),
-      lastFlavor: TREAT_FLAVORS[parsed.lastFlavor] ? parsed.lastFlavor : "tuna",
-    };
+    if (!raw) return defaultProgress();
+    return normalizePetGameProgress(JSON.parse(raw));
   } catch {
-    return base;
+    return defaultProgress();
   }
 }
 
-export function savePetGameProgress(progress) {
+export function savePetGameProgress(progress, { skipDiskSync = false } = {}) {
+  const clean = normalizePetGameProgress(progress);
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(progress));
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(clean));
   } catch {
     // 忽略受限环境写入异常
   }
+  if (!skipDiskSync && syncInvokeFn) {
+    if (diskSaveTimer) clearTimeout(diskSaveTimer);
+    diskSaveTimer = setTimeout(() => {
+      diskSaveTimer = null;
+      syncInvokeFn("save_pet_game_progress", { progress: clean }).catch(() => {});
+    }, 180);
+  }
+}
+
+// 启动时优先从后端 pet_progress.json 加载；若后端尚无存档但本地有旧 localStorage 进度，自动一次性迁移落盘
+export async function hydratePetGameProgress(invokeFn) {
+  if (typeof invokeFn === "function") {
+    syncInvokeFn = invokeFn;
+  }
+  const localProg = loadPetGameProgress();
+  if (!syncInvokeFn) return localProg;
+  try {
+    const diskRaw = await syncInvokeFn("get_pet_game_progress");
+    if (diskRaw && typeof diskRaw === "object") {
+      const normalized = normalizePetGameProgress(diskRaw);
+      savePetGameProgress(normalized, { skipDiskSync: true });
+      return normalized;
+    }
+    if (hasMeaningfulProgress(localProg)) {
+      await syncInvokeFn("save_pet_game_progress", { progress: localProg }).catch(() => {});
+    }
+  } catch {
+    // 后端未就绪时保留本地缓存
+  }
+  return localProg;
 }
 
 export function getAffinityInfo(affinity = 0) {
@@ -1245,6 +1298,15 @@ export function createPetGameController({ onStateChange = null } = {}) {
     };
   }
 
+  function replaceProgress(raw) {
+    const next = normalizePetGameProgress(raw);
+    progress = next;
+    treat.flavor = next.lastFlavor || "tuna";
+    savePetGameProgress(next, { skipDiskSync: true });
+    onStateChange?.(getSnapshot());
+    return getSnapshot();
+  }
+
   return {
     start,
     stop,
@@ -1253,6 +1315,7 @@ export function createPetGameController({ onStateChange = null } = {}) {
     setTreatFlavor,
     feedQuickSnack,
     toggleCrown,
+    replaceProgress,
     handlePointerMove,
     handlePointerLeave,
     handleClick,

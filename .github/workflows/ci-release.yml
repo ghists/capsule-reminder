@@ -1,0 +1,113 @@
+name: CI & Windows Release
+
+on:
+  push:
+    branches: [main]
+    tags:
+      - "v*"
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  check-and-test:
+    name: JS 语法校验 & Rust 单元测试
+    runs-on: windows-latest
+    steps:
+      - name: 检出源码
+        uses: actions/checkout@v4
+
+      - name: 安装 Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: 校验全部前端 ES Module、扩展与 E2E 脚本语法
+        shell: pwsh
+        run: |
+          $files = Get-ChildItem -Path src, companion-extension, tests/e2e -Recurse -Include '*.js', '*.mjs'
+          foreach ($f in $files) {
+            node --check $f.FullName
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          Write-Host "Checked $($files.Count) JS/MJS files successfully."
+
+      - name: 安装 Rust Stable 工具链
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: 缓存 Cargo 依赖
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "src-tauri -> target"
+
+      - name: 运行全部 Rust 单元测试
+        working-directory: src-tauri
+        run: cargo test -- --test-threads=4
+
+  build-and-release:
+    name: 构建 Windows x64 安装包与便携版并发布 Release
+    needs: check-and-test
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: windows-latest
+    steps:
+      - name: 检出源码
+        uses: actions/checkout@v4
+
+      - name: 安装 Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: 安装 Rust Stable 工具链
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: 缓存 Cargo 依赖
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "src-tauri -> target"
+
+      - name: 构建 Tauri v2 NSIS 安装包
+        shell: pwsh
+        run: npx --yes @tauri-apps/cli@2 build --bundles nsis
+
+      - name: 打包免安装便携版 (.zip)
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $ver = $tag.TrimStart('v')
+          $distDir = Join-Path $PWD "dist\Capsule-Reminder-$tag-windows-x64"
+          New-Item -ItemType Directory -Force -Path $distDir | Out-Null
+          Copy-Item "src-tauri\target\release\capsule-reminder.exe" (Join-Path $distDir "capsule-reminder.exe")
+          Copy-Item -Recurse "companion-extension" (Join-Path $distDir "companion-extension")
+          Copy-Item "docs\使用说明.txt" (Join-Path $distDir "使用说明.txt")
+          $zipPath = Join-Path $PWD "dist\Capsule-Reminder-$tag-windows-x64-portable.zip"
+          Compress-Archive -Path $distDir -DestinationPath $zipPath -CompressionLevel Optimal
+          $setupPath = "src-tauri\target\release\bundle\nsis\Capsule Reminder_${ver}_x64-setup.exe"
+          if (-not (Test-Path $setupPath)) {
+            throw "未找到 NSIS 安装包: $setupPath"
+          }
+          "SETUP_PATH=$setupPath" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "ZIP_PATH=$zipPath" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: 检查该 Tag 是否已存在 Release
+        id: check_release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $exists = "false"
+          gh release view "${{ github.ref_name }}" 2>$null | Out-Null
+          if ($LASTEXITCODE -eq 0) { $exists = "true" }
+          "exists=$exists" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: 发布 GitHub Release 并附带安装包与便携版
+        if: steps.check_release.outputs.exists != 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          make_latest: true
+          files: |
+            ${{ env.SETUP_PATH }}
+            ${{ env.ZIP_PATH }}

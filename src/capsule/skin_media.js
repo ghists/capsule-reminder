@@ -1,5 +1,6 @@
 // 皮肤头像插槽、外挂桌宠（单图精灵 + KuroCat 兼容 15 层骨骼动画）、主题 CSS 注入与音效播放
 import { createPetRigEngine } from "./pet_rig.js";
+import { hydratePetGameProgress, setPetGameProgressSyncInvoke } from "./pet_games.js";
 
 export function createSkinMediaController({
   elements,
@@ -18,6 +19,7 @@ export function createSkinMediaController({
     petRigCanvasEl,
     petSpriteEl,
     petInboxBadgeEl,
+    petSoonBubbleEl,
     petGameHudEl,
     petGameHudLabelEl,
     avatarSlotEl,
@@ -26,16 +28,20 @@ export function createSkinMediaController({
     skinListEl,
   } = elements;
 
+  setPetGameProgressSyncInvoke(invoke);
+
   let currentSkin = null;
   let currentPetPose = "idle";
   let spritePeekPreview = "none";
   let rigVisualPeek = "none";
   let gameHidden = false;
+  let powerPaused = false;
   let petDragging = false;
   let petHoverActive = false;
   let lastSentPassthrough = null;
   let lastHitOver = false;
   let peekRecheckTimer = null;
+  let soonBubbleTimer = null;
   const lastCursorWin = { inWin: false, nx: -1, ny: -1 };
 
   // 单图精灵 64x64 离屏透明通道掩码（仅图片切换时烘焙一次，零运行时 Canvas 开销）
@@ -157,6 +163,7 @@ export function createSkinMediaController({
     if (!Number.isFinite(normX) || !Number.isFinite(normY)) return false;
     if (normX < 0 || normX > 1 || normY < 0 || normY > 1) return false;
     if (isPointInElementNorm(petGameHudEl, normX, normY, 3)) return true;
+    if (isPointInElementNorm(petSoonBubbleEl, normX, normY, 4)) return true;
     if (isPointInElementNorm(petInboxBadgeEl, normX, normY, 4)) return true;
     if (isRigMode()) {
       return Boolean(petRigEngine?.hitTest?.(normX, normY));
@@ -305,14 +312,76 @@ export function createSkinMediaController({
     return currentSkin?.manifest?.layout?.pet_trigger === "hover" ? "hover" : "click";
   }
 
+  function hideSoonBubble() {
+    if (soonBubbleTimer) {
+      clearTimeout(soonBubbleTimer);
+      soonBubbleTimer = null;
+    }
+    if (petSoonBubbleEl) {
+      petSoonBubbleEl.hidden = true;
+      petSoonBubbleEl.classList.remove("is-urgent");
+      const textEl = petSoonBubbleEl.querySelector(".pet-soon-text") || petSoonBubbleEl;
+      textEl.textContent = "";
+    }
+    syncPetPassthrough();
+  }
+
+  function showSoonBubble(text, urgent = false, durationMs = 8000) {
+    if (!petSoonBubbleEl || !isPetMode() || getCurrentState() !== "idle" || isPetGameActive() || gameHidden || powerPaused) {
+      return false;
+    }
+    const label = String(text || "").trim();
+    if (!label) return false;
+    if (soonBubbleTimer) clearTimeout(soonBubbleTimer);
+    const textEl = petSoonBubbleEl.querySelector(".pet-soon-text") || petSoonBubbleEl;
+    textEl.textContent = label;
+    petSoonBubbleEl.classList.toggle("is-urgent", Boolean(urgent));
+    petSoonBubbleEl.hidden = false;
+    petRigEngine?.nudgeAttention?.();
+    syncPetPassthrough();
+    soonBubbleTimer = setTimeout(() => {
+      soonBubbleTimer = null;
+      hideSoonBubble();
+    }, Math.max(2000, durationMs));
+    return true;
+  }
+
+  async function syncPetGameProgressFromDisk() {
+    const hydrated = await hydratePetGameProgress(invoke);
+    if (petRigEngine) {
+      const snap = petRigEngine.replaceGameProgress(hydrated);
+      onPetGameStateChange?.(snap);
+    }
+    return hydrated;
+  }
+
+  function applyExternalPetGameProgress(raw) {
+    if (!raw || typeof raw !== "object") return;
+    if (petRigEngine) {
+      const snap = petRigEngine.replaceGameProgress(raw);
+      onPetGameStateChange?.(snap);
+    }
+  }
+
   function syncPetRigVisibility() {
     if (petRigEngine) {
       const floating = Boolean(getCurrentConfig()?.ui?.floating_mode);
       const resizing = capsuleEl?.dataset?.petResizing === "true";
-      const showRig = isRigMode() && getCurrentState() === "idle" && !floating && !resizing && !gameHidden;
+      const showRig =
+        isRigMode() && getCurrentState() === "idle" && !floating && !resizing && !gameHidden && !powerPaused;
       petRigEngine.setVisible(showRig);
     }
+    if (getCurrentState() !== "idle" || gameHidden || powerPaused) {
+      hideSoonBubble();
+    }
     syncPetPassthrough();
+  }
+
+  function setPowerPaused(paused) {
+    const next = Boolean(paused);
+    if (next === powerPaused) return;
+    powerPaused = next;
+    syncPetRigVisibility();
   }
 
   function setGameHidden(hidden) {
@@ -698,6 +767,11 @@ export function createSkinMediaController({
     syncPetRuntimeConfig,
     syncPetPassthrough,
     setGameHidden,
+    setPowerPaused,
+    showSoonBubble,
+    hideSoonBubble,
+    syncPetGameProgressFromDisk,
+    applyExternalPetGameProgress,
     setPetPeekPreview,
     triggerPetEmote,
     getPetRigStats,

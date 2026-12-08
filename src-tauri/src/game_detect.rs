@@ -441,14 +441,15 @@ pub fn evaluate_true_fullscreen(
     !is_zoomed || (!has_caption && !has_thickframe)
 }
 
-/// 纯函数、可单测的 Windows 窗口自动隐藏分类器（覆盖 PC 游戏 + 浏览器/播放器/UWP 全屏视频与演示）。
-///
-/// - `exe_path_or_name`: 前台进程完整路径或由快照读取的可执行文件名（如 `cs2.exe`，极端受限时可为空）
-/// - `window_title`: 窗口标题
-/// - `window_class`: 窗口类名（如 `SDL_app` / `UnrealWindow` / `UnityWndClass` / `ApplicationFrameWindow`）
-/// - `is_fullscreen_notif`: `SHQueryUserNotificationState` 返回 `QUNS_RUNNING_D3D_FULL_SCREEN (3)` 或 `QUNS_BUSY (2)`
-/// - `is_true_fullscreen`: `evaluate_true_fullscreen` 严格确认的真全屏（不含普通最大化）
-/// - `is_near_fullscreen`: 宽松铺屏覆盖（仅用于非排除列表中的未知拉伸全屏游戏）
+/// 用户自定义的自动隐藏黑白名单（白名单优先级最高，黑名单次之）
+#[derive(Debug, Clone, Default)]
+pub struct CustomHideRules {
+    pub force_exes: Vec<String>,
+    pub ignore_exes: Vec<String>,
+}
+
+/// 纯函数、可单测的 Windows 窗口自动隐藏分类器（覆盖自定义黑白名单 + PC 游戏 + 浏览器/播放器/UWP 全屏视频与演示）。
+#[cfg(test)]
 pub fn classify_auto_hide_window(
     exe_path_or_name: &str,
     window_title: &str,
@@ -456,6 +457,27 @@ pub fn classify_auto_hide_window(
     is_fullscreen_notif: bool,
     is_true_fullscreen: bool,
     is_near_fullscreen: bool,
+) -> Option<AutoHideTarget> {
+    classify_auto_hide_window_with_rules(
+        exe_path_or_name,
+        window_title,
+        window_class,
+        is_fullscreen_notif,
+        is_true_fullscreen,
+        is_near_fullscreen,
+        None,
+    )
+}
+
+/// 支持用户自定义强制隐藏黑名单与永不隐藏白名单的自动隐藏分类器
+pub fn classify_auto_hide_window_with_rules(
+    exe_path_or_name: &str,
+    window_title: &str,
+    window_class: &str,
+    is_fullscreen_notif: bool,
+    is_true_fullscreen: bool,
+    is_near_fullscreen: bool,
+    rules: Option<&CustomHideRules>,
 ) -> Option<AutoHideTarget> {
     let path_lower = exe_path_or_name.trim().replace('/', "\\").to_ascii_lowercase();
     let exe_name = path_lower.rsplit('\\').next().unwrap_or("");
@@ -466,6 +488,22 @@ pub fn classify_auto_hide_window(
     // 0) 系统桌面壳、锁屏、截屏工具、动态壁纸与本程序自身永远不隐藏
     if !exe_name.is_empty() && SYSTEM_SHELL_EXES.contains(&exe_name) {
         return None;
+    }
+
+    // 0a) 用户自定义规则优先：白名单永不隐藏 > 黑名单强制隐藏（窗口化也会隐藏）
+    if !exe_name.is_empty() {
+        if let Some(custom) = rules {
+            if custom.ignore_exes.iter().any(|x| x == exe_name) {
+                return None;
+            }
+            if custom.force_exes.iter().any(|x| x == exe_name) {
+                return Some(AutoHideTarget::Game(clean_display_name(
+                    exe_name,
+                    window_title,
+                    "自定义隐藏应用",
+                )));
+            }
+        }
     }
 
     // 0b) 浏览器、视频播放器、办公/演示、IDE、聊天、启动器等非游戏应用：
@@ -655,8 +693,8 @@ impl GameHideTracker {
 #[cfg(windows)]
 mod win_impl {
     use super::{
-        classify_auto_hide_window, evaluate_true_fullscreen, AutoHideTarget, RectBounds,
-        SYSTEM_SHELL_EXES,
+        classify_auto_hide_window_with_rules, evaluate_true_fullscreen, AutoHideTarget,
+        CustomHideRules, RectBounds, SYSTEM_SHELL_EXES,
     };
     use std::collections::HashMap;
     use windows_sys::Win32::Foundation::{
@@ -974,6 +1012,7 @@ mod win_impl {
         cache: &mut ForegroundProbeCache,
         own_pid: u32,
         is_fullscreen_notif: bool,
+        rules: &CustomHideRules,
     ) -> Option<AutoHideTarget> {
         if hwnd.is_null() {
             return None;
@@ -1000,13 +1039,14 @@ mod win_impl {
         let exe = cache.resolve_exe(pid);
         let title = read_window_text(hwnd);
         let (is_true_fs, is_near_fs) = measure_window_fullscreen(hwnd);
-        classify_auto_hide_window(
+        classify_auto_hide_window_with_rules(
             &exe,
             &title,
             &cls,
             is_fullscreen_notif,
             is_true_fs,
             is_near_fs,
+            Some(rules),
         )
     }
 
@@ -1053,6 +1093,7 @@ mod win_impl {
         cache: &mut ForegroundProbeCache,
         own_pid: u32,
         pet_hwnd: Option<isize>,
+        rules: &CustomHideRules,
     ) -> Option<String> {
         let mut qstate = 0i32;
         let q_ok = unsafe { SHQueryUserNotificationState(&mut qstate) == 0 };
@@ -1081,7 +1122,8 @@ mod win_impl {
 
         // 1) 首要检测：当前前台激活窗口是否为 PC 游戏，或位于桌宠所在屏的全屏视频/全屏演示
         if !fg.is_null() && !fg_is_shell_or_own {
-            if let Some(target) = inspect_hwnd_target(fg, cache, own_pid, is_fullscreen_notif) {
+            if let Some(target) = inspect_hwnd_target(fg, cache, own_pid, is_fullscreen_notif, rules)
+            {
                 match target {
                     AutoHideTarget::Game(name) => return Some(name),
                     AutoHideTarget::FullscreenMedia(name) => {
@@ -1112,7 +1154,8 @@ mod win_impl {
                     );
                 }
                 if !scan.found_hwnd.is_null() {
-                    if let Some(target) = inspect_hwnd_target(scan.found_hwnd, cache, own_pid, false)
+                    if let Some(target) =
+                        inspect_hwnd_target(scan.found_hwnd, cache, own_pid, false, rules)
                     {
                         return Some(target.into_name());
                     }
@@ -1142,13 +1185,21 @@ pub fn spawn_game_hide_monitor(app: AppHandle) {
         let mut probe_cache = win_impl::ForegroundProbeCache::default();
 
         loop {
-            let feature_enabled = {
+            let (feature_enabled, custom_rules) = {
                 let state = app.state::<AppState>();
                 state
                     .config
                     .read()
-                    .map(|c| c.ui.hide_in_game)
-                    .unwrap_or(true)
+                    .map(|c| {
+                        (
+                            c.ui.hide_in_game,
+                            CustomHideRules {
+                                force_exes: c.ui.hide_force_exes.clone(),
+                                ignore_exes: c.ui.hide_ignore_exes.clone(),
+                            },
+                        )
+                    })
+                    .unwrap_or_else(|_| (true, CustomHideRules::default()))
             };
 
             if !feature_enabled {
@@ -1168,7 +1219,8 @@ pub fn spawn_game_hide_monitor(app: AppHandle) {
                 .get_webview_window("main")
                 .and_then(|w| w.hwnd().ok())
                 .map(|h| h.0 as isize);
-            let detected = win_impl::detect_active_game(&mut probe_cache, own_pid, pet_hwnd);
+            let detected =
+                win_impl::detect_active_game(&mut probe_cache, own_pid, pet_hwnd, &custom_rules);
             if let Some(transition) = tracker.evaluate(true, detected) {
                 match transition {
                     GameHideTransition::Hide(game_name) => {
@@ -1180,7 +1232,9 @@ pub fn spawn_game_hide_monitor(app: AppHandle) {
                 }
             }
 
-            tokio::time::sleep(Duration::from_millis(850)).await;
+            let idle_ms = crate::sensors::ocr::get_input_idle_ms();
+            let sleep_ms = if idle_ms >= 5 * 60 * 1000 { 1800 } else { 850 };
+            tokio::time::sleep(Duration::from_millis(sleep_ms)).await;
         }
     });
 }
@@ -1437,6 +1491,52 @@ mod tests {
         assert!(!evaluate_true_fullscreen(mon_1080, mon_1080, wk_autohide, true, true, true));
         // 7) 自动隐藏任务栏下的 UWP 媒体播放器真全屏（is_zoomed=false）-> 确认全屏！
         assert!(evaluate_true_fullscreen(mon_1080, mon_1080, wk_autohide, true, true, false));
+    }
+
+    #[test]
+    fn custom_hide_whitelist_and_blacklist_override_builtin_rules() {
+        let rules = CustomHideRules {
+            force_exes: vec!["indie_niche.exe".to_string()],
+            ignore_exes: vec!["msedge.exe".to_string(), "cs2.exe".to_string()],
+        };
+        // 自定义白名单优先级最高：即使浏览器全屏或内置游戏也不隐藏
+        assert_eq!(
+            classify_auto_hide_window_with_rules(
+                r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+                "全屏视频",
+                "Chrome_WidgetWin_1",
+                false,
+                true,
+                true,
+                Some(&rules)
+            ),
+            None
+        );
+        assert_eq!(
+            classify_auto_hide_window_with_rules(
+                "cs2.exe",
+                "Counter-Strike 2",
+                "SDL_app",
+                true,
+                true,
+                true,
+                Some(&rules)
+            ),
+            None
+        );
+        // 自定义黑名单：小众窗口化程序也能强制触发自动隐藏
+        assert_eq!(
+            classify_auto_hide_window_with_rules(
+                r"D:\Games\IndieNiche\indie_niche.exe",
+                "小众窗口化游戏",
+                "",
+                false,
+                false,
+                false,
+                Some(&rules)
+            ),
+            Some(AutoHideTarget::Game("小众窗口化游戏".to_string()))
+        );
     }
 
     #[test]

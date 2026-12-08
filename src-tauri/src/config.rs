@@ -122,9 +122,15 @@ pub struct UiConfig {
     /// 手动拖入或固定在屏幕边框的藏匿侧（"none" | "left" | "right"）
     #[serde(default = "default_pet_peek_edge")]
     pub pet_peek_edge: String,
-    /// 检测到前台运行 PC 游戏时自动隐藏桌宠与胶囊窗口（退出或切回桌面自动恢复，默认开启）
+    /// 检测到前台运行 PC 游戏或全屏播放视频/演示时自动隐藏桌宠与胶囊窗口（默认开启）
     #[serde(default = "default_true_bool")]
     pub hide_in_game: bool,
+    /// 自定义强制自动隐藏黑名单进程名（如小众窗口化游戏 `mygame.exe`，前台运行即隐藏）
+    #[serde(default)]
+    pub hide_force_exes: Vec<String>,
+    /// 自定义永不自动隐藏白名单进程名（如即使全屏也想保留桌宠的 `msedge.exe` / `powerpnt.exe`）
+    #[serde(default)]
+    pub hide_ignore_exes: Vec<String>,
     /// 倒计时紧凑模式
     #[serde(default)]
     pub countdown_mode: bool,
@@ -162,6 +168,8 @@ impl Default for UiConfig {
             pet_auto_peek_secs: default_pet_auto_peek_secs(),
             pet_peek_edge: default_pet_peek_edge(),
             hide_in_game: true,
+            hide_force_exes: Vec::new(),
+            hide_ignore_exes: Vec::new(),
             countdown_mode: false,
             ui_scale: default_ui_scale(),
             opacity: default_ui_opacity(),
@@ -346,6 +354,36 @@ fn clean_lowercase_unique(items: &[String]) -> Vec<String> {
         let trimmed = raw.trim().to_ascii_lowercase();
         if !trimmed.is_empty() && !out.contains(&trimmed) {
             out.push(trimmed);
+        }
+    }
+    out
+}
+
+fn normalize_exe_rule_list(items: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for raw in items {
+        for piece in raw.split([',', '，', ';', '；', '\n', '\r']) {
+            let trimmed = piece.trim().replace('/', "\\");
+            let file = trimmed
+                .rsplit('\\')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            if file.is_empty() {
+                continue;
+            }
+            let normalized = if file.contains('.') {
+                file
+            } else {
+                format!("{file}.exe")
+            };
+            if !out.contains(&normalized) {
+                out.push(normalized);
+                if out.len() >= 60 {
+                    return out;
+                }
+            }
         }
     }
     out
@@ -1021,6 +1059,8 @@ impl Config {
             "left" | "right" => peek_norm,
             _ => "none".to_string(),
         };
+        self.ui.hide_force_exes = normalize_exe_rule_list(&self.ui.hide_force_exes);
+        self.ui.hide_ignore_exes = normalize_exe_rule_list(&self.ui.hide_ignore_exes);
 
         if !self.ui.ui_scale.is_finite() {
             self.ui.ui_scale = default_ui_scale();

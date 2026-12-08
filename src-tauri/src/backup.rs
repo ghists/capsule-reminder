@@ -9,7 +9,7 @@ use std::collections::HashSet;
 
 pub const BACKUP_SCHEMA_V1: &str = "capsule-reminder-backup-v1";
 
-/// 全量快照备份包（涵盖配置、活跃/待确认任务、归档任务与操作历史）
+/// 全量快照备份包（涵盖配置、活跃/待确认任务、归档任务、操作历史与桌宠互动存档）
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FullBackupBundle {
     pub schema: String,
@@ -24,6 +24,8 @@ pub struct FullBackupBundle {
     pub archived_tasks: Vec<Task>,
     #[serde(default)]
     pub history: Vec<HistoryEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pet_progress: Option<serde_json::Value>,
 }
 
 /// 备份恢复结果摘要
@@ -32,6 +34,8 @@ pub struct BackupRestoreResult {
     pub restored_tasks: usize,
     pub restored_history: usize,
     pub preserved_local_secrets: bool,
+    #[serde(default)]
+    pub restored_pet_progress: bool,
 }
 
 /// 导出备份时清除敏感凭据（默认开启，防止将 API Key/Webhook 密钥/接入令牌明文带出）
@@ -74,11 +78,25 @@ pub fn preserve_existing_secrets(incoming: &mut Config, existing: &Config) -> bo
 }
 
 /// 构建完整备份快照结构
+#[cfg(test)]
 pub fn build_backup_bundle(
+    config: Config,
+    tasks: Vec<Task>,
+    archived_tasks: Vec<Task>,
+    history: Vec<HistoryEntry>,
+    include_secrets: bool,
+    now: DateTime<FixedOffset>,
+) -> FullBackupBundle {
+    build_backup_bundle_with_pet(config, tasks, archived_tasks, history, None, include_secrets, now)
+}
+
+/// 构建含桌宠互动存档的完整备份快照结构
+pub fn build_backup_bundle_with_pet(
     mut config: Config,
     tasks: Vec<Task>,
     archived_tasks: Vec<Task>,
     history: Vec<HistoryEntry>,
+    pet_progress: Option<serde_json::Value>,
     include_secrets: bool,
     now: DateTime<FixedOffset>,
 ) -> FullBackupBundle {
@@ -94,6 +112,7 @@ pub fn build_backup_bundle(
         tasks,
         archived_tasks,
         history,
+        pet_progress,
     }
 }
 
@@ -131,7 +150,16 @@ fn deduplicate_tasks_by_id(tasks: Vec<Task>) -> Vec<Task> {
     out
 }
 
-/// 解析备份 JSON 并按合并/覆盖模式准备恢复后的配置、任务、归档与历史列表
+pub type PreparedBackupPayload = (
+    Config,
+    Vec<Task>,
+    Vec<Task>,
+    Vec<HistoryEntry>,
+    Option<serde_json::Value>,
+    BackupRestoreResult,
+);
+
+/// 解析备份 JSON 并按合并/覆盖模式准备恢复后的配置、任务、归档、历史与桌宠互动存档
 pub fn parse_and_prepare_backup(
     raw_json: &str,
     existing_cfg: &Config,
@@ -140,7 +168,7 @@ pub fn parse_and_prepare_backup(
     merge_tasks: bool,
     keep_current_secrets: bool,
     now: DateTime<FixedOffset>,
-) -> Result<(Config, Vec<Task>, Vec<Task>, Vec<HistoryEntry>, BackupRestoreResult), String> {
+) -> Result<PreparedBackupPayload, String> {
     let trimmed = raw_json.trim_start_matches('\u{feff}').trim();
     if trimmed.is_empty() {
         return Err("备份文件内容为空".to_string());
@@ -221,15 +249,18 @@ pub fn parse_and_prepare_backup(
     };
 
     let restored_history = bundle.history.len();
+    let restored_pet_progress = bundle.pet_progress.as_ref().is_some_and(|v| v.is_object());
     Ok((
         incoming_cfg,
         final_tasks,
         final_archive,
         bundle.history,
+        bundle.pet_progress.filter(|v| v.is_object()),
         BackupRestoreResult {
             restored_tasks,
             restored_history,
             preserved_local_secrets,
+            restored_pet_progress,
         },
     ))
 }
@@ -320,7 +351,7 @@ mod tests {
         });
         local_cfg.ingest.auth_token = "local-token".to_string();
 
-        let (restored_cfg, _, _, _, res) =
+        let (restored_cfg, _, _, _, _, res) =
             parse_and_prepare_backup(&json_raw, &local_cfg, &[], &[], true, true, now).unwrap();
         assert!(res.preserved_local_secrets);
         assert_eq!(restored_cfg.ui.dock_edge, "left");
@@ -366,7 +397,7 @@ mod tests {
         };
 
         // 合并模式：保留本地已有 + 仅新增未去重的导入任务，且过去的单次任务自动置为未启用不报错
-        let (_, merged_tasks, _, _, merge_res) =
+        let (_, merged_tasks, _, _, _, merge_res) =
             parse_and_prepare_backup(&raw, &Config::default(), &[existing.clone()], &[], true, true, now)
                 .unwrap();
         assert_eq!(merge_res.restored_tasks, 2);
@@ -376,7 +407,7 @@ mod tests {
         assert!(restored_past.state.next_run_at.is_none());
 
         // 覆盖模式：完全替换为备份任务
-        let (_, replaced_tasks, _, _, replace_res) = parse_and_prepare_backup(
+        let (_, replaced_tasks, _, _, _, replace_res) = parse_and_prepare_backup(
             &raw,
             &Config::default(),
             &[existing],
@@ -389,5 +420,31 @@ mod tests {
         assert_eq!(replace_res.restored_tasks, 3);
         assert_eq!(replaced_tasks.len(), 3);
         assert!(replaced_tasks.iter().all(|t| t.id != "existing-1"));
+    }
+
+    #[test]
+    fn backup_roundtrips_pet_progress_cleanly() {
+        let now = DateTime::parse_from_rfc3339("2026-12-08T12:00:00+08:00").unwrap();
+        let pet_prog = serde_json::json!({
+            "affinity": 245,
+            "treatsFed": 12,
+            "fishSnacks": 9,
+            "crownUnlocked": true,
+            "wearCrown": true
+        });
+        let bundle = build_backup_bundle_with_pet(
+            Config::default(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Some(pet_prog.clone()),
+            false,
+            now,
+        );
+        let raw = serde_json::to_string(&bundle).unwrap();
+        let (_, _, _, _, restored_pet, res) =
+            parse_and_prepare_backup(&raw, &Config::default(), &[], &[], true, true, now).unwrap();
+        assert!(res.restored_pet_progress);
+        assert_eq!(restored_pet, Some(pet_prog));
     }
 }

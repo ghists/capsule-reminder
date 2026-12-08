@@ -25,6 +25,7 @@ const petDockEl = document.getElementById("pet-dock");
 const petRigCanvasEl = document.getElementById("pet-rig-canvas");
 const petSpriteEl = document.getElementById("pet-sprite");
 const petInboxBadgeEl = document.getElementById("pet-inbox-badge");
+const petSoonBubbleEl = document.getElementById("pet-soon-bubble");
 const petGameHudEl = document.getElementById("pet-game-hud");
 const petGameHudLabelEl = document.getElementById("pet-game-hud-label");
 const btnPetGameExitEl = document.getElementById("btn-pet-game-exit");
@@ -749,10 +750,53 @@ function syncEdgeNotificationDot() {
   }
 }
 
+const previewedSoonTaskKeys = new Set();
+
+function checkPetSoonPreviewBubble() {
+  if (
+    !skinMediaCtrl?.isPetMode?.() ||
+    currentState !== "idle" ||
+    isFloatingMode() ||
+    skinMediaCtrl?.isPetGameActive?.()
+  ) {
+    return;
+  }
+  const nowMs = Date.now();
+  let best = null;
+  for (const t of cachedTasks) {
+    if (!t?.enabled || t.status !== "active" || t.state?.paused) continue;
+    const dueIso = t.state?.snooze_until || t.state?.next_run_at;
+    if (!dueIso) continue;
+    const dueMs = new Date(dueIso).getTime();
+    if (!Number.isFinite(dueMs)) continue;
+    const remMs = dueMs - nowMs;
+    // 距离触发 15 秒 ~ 5 分钟内弹出一次临期漫画轻气泡
+    if (remMs < 15000 || remMs > 305000) continue;
+    const key = `${t.id}::${dueIso}`;
+    if (previewedSoonTaskKeys.has(key)) continue;
+    const urgent = t.priority === "urgent" || t.category === "meeting";
+    if (!best || (urgent && !best.urgent) || (urgent === best.urgent && remMs < best.remMs)) {
+      best = { task: t, remMs, key, urgent };
+    }
+  }
+  if (!best) return;
+  previewedSoonTaskKeys.add(best.key);
+  if (previewedSoonTaskKeys.size > 60) {
+    const first = previewedSoonTaskKeys.values().next().value;
+    if (first) previewedSoonTaskKeys.delete(first);
+  }
+  const mins = Math.max(1, Math.round(best.remMs / 60000));
+  const rawTitle = String(best.task.title || "即将提醒").replace(/（提前\d+分钟）$/, "").trim();
+  const shortTitle = rawTitle.length > 10 ? `${rawTitle.slice(0, 10)}…` : rawTitle;
+  const text = mins <= 1 ? `即将 · ${shortTitle}` : `${mins}分后 · ${shortTitle}`;
+  skinMediaCtrl.showSoonBubble(text, best.urgent, 8000);
+}
+
 async function refreshTasks() {
   try {
     cachedTasks = await invoke("list_tasks");
     syncEdgeNotificationDot();
+    checkPetSoonPreviewBubble();
 
     if (currentSubview === "upcoming") {
       taskViewsCtrl?.renderUpcomingTasks();
@@ -1025,6 +1069,7 @@ function wireControllers() {
       petRigCanvasEl,
       petSpriteEl,
       petInboxBadgeEl,
+      petSoonBubbleEl,
       petGameHudEl,
       petGameHudLabelEl,
       avatarSlotEl: document.getElementById("skin-avatar-slot"),
@@ -1453,6 +1498,16 @@ function wireWindowAndViewListeners() {
       }
     });
 
+    if (petSoonBubbleEl) {
+      petSoonBubbleEl.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        skinMediaCtrl?.hideSoonBubble?.();
+        invoke("hide_pet_context_menu").catch(() => {});
+        if (currentState === "idle") enterState("expand");
+      });
+    }
+
     if (btnPetGameExitEl) {
       btnPetGameExitEl.addEventListener("click", (e) => {
         e.preventDefault();
@@ -1724,6 +1779,8 @@ function wireWindowAndViewListeners() {
         pet_auto_peek_secs: currentConfig?.ui?.pet_auto_peek_secs ?? 30,
         pet_peek_edge: currentConfig?.ui?.pet_peek_edge || "none",
         hide_in_game: currentConfig?.ui?.hide_in_game !== false,
+        hide_force_exes: currentConfig?.ui?.hide_force_exes || [],
+        hide_ignore_exes: currentConfig?.ui?.hide_ignore_exes || [],
         countdown_mode: currentConfig?.ui?.countdown_mode ?? false,
         ui_scale: getUiScale(),
         opacity: getUiOpacity(),
@@ -1945,8 +2002,20 @@ async function init() {
   await listen("capsule://game-hidden", (event) => {
     skinMediaCtrl?.setGameHidden?.(Boolean(event.payload?.hidden));
   });
+  await listen("capsule://pet-power-pause", (event) => {
+    skinMediaCtrl?.setPowerPaused?.(Boolean(event.payload?.paused));
+  });
+  await listen("capsule://pet-progress-updated", (event) => {
+    if (event.payload) {
+      skinMediaCtrl?.applyExternalPetGameProgress?.(event.payload);
+    }
+  });
+  skinMediaCtrl?.syncPetGameProgressFromDisk?.();
+  setInterval(() => checkPetSoonPreviewBubble(), 25000);
   window.__capsulePetRigStats = () => skinMediaCtrl?.getPetRigStats?.() || null;
   window.__capsulePetHitTest = (nx, ny) => skinMediaCtrl?.hitTestPet?.(nx, ny) ?? false;
+  window.__capsuleTriggerSoonBubble = (text, urgent = false) =>
+    skinMediaCtrl?.showSoonBubble?.(text, Boolean(urgent), 8000) ?? false;
   await listen("capsule://config-changed", (event) => {
     const prevFloating = isFloatingMode();
     const prevCountdown = isCountdownMode();

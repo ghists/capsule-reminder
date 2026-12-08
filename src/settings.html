@@ -223,6 +223,27 @@
                 <input id="cfg-hide-in-game" type="checkbox" checked />
               </label>
 
+              <div class="field-row-2">
+                <label class="field">
+                  <span>自定义强制隐藏黑名单（进程名，逗号分隔）</span>
+                  <input
+                    id="cfg-hide-force-exes"
+                    type="text"
+                    placeholder="例如：mygame.exe, galgame.exe（即使窗口化也隐藏）"
+                    spellcheck="false"
+                  />
+                </label>
+                <label class="field">
+                  <span>自定义永不隐藏白名单（进程名，逗号分隔）</span>
+                  <input
+                    id="cfg-hide-ignore-exes"
+                    type="text"
+                    placeholder="例如：msedge.exe, powerpnt.exe（全屏也保留桌宠）"
+                    spellcheck="false"
+                  />
+                </label>
+              </div>
+
               <div class="field">
                 <span>停靠屏幕边缘（贴边模式生效，可直接拖动到左/右任意高度）</span>
                 <div class="segmented" id="edge-segmented">
@@ -323,6 +344,18 @@
                 <span class="field-hint">支持单图桌宠与兼容 KuroCat 的 <code>layers.json</code> 15 层骨骼桌宠（眼神跟随、摸头互动、打字小爪、桌面自由拖放与贴边吸附）；主程序保持零膨胀，随时可切回内置侧边条或卸载。</span>
                 <span class="inline-feedback" id="skin-install-feedback"></span>
               </div>
+            </div>
+
+            <div class="card form-grid skin-market-section">
+              <div class="section-bar">
+                <div>
+                  <span class="card-label">官方在线皮肤广场</span>
+                  <span class="field-hint">自动拉取官方仓库清单，支持缩略图预览与一键安装 / 升级</span>
+                </div>
+                <button type="button" class="btn-ghost btn-xs" id="btn-refresh-skin-catalog">刷新广场</button>
+              </div>
+              <span class="inline-feedback" id="skin-catalog-status"></span>
+              <div class="skin-market-grid" id="skin-catalog-grid"></div>
             </div>
 
             <div class="skin-grid" id="settings-skin-list"></div>
@@ -1187,10 +1220,14 @@
               <div class="section-bar">
                 <div>
                   <span class="card-label">Capsule Reminder</span>
-                  <span class="value-pill" id="about-version-pill">v1.2.3</span>
+                  <span class="value-pill" id="about-version-pill">v--</span>
                 </div>
-                <button type="button" class="btn-ghost btn-xs" id="btn-refresh-diagnostics">刷新诊断</button>
+                <div class="inline-actions">
+                  <button type="button" class="btn-secondary btn-xs" id="btn-check-update">检查新版本</button>
+                  <button type="button" class="btn-ghost btn-xs" id="btn-refresh-diagnostics">刷新诊断</button>
+                </div>
               </div>
+              <div class="update-box" id="about-update-box" hidden></div>
               <div class="storage-summary" id="about-diag-summary">正在读取运行环境诊断信息...</div>
               <div class="inline-actions">
                 <button type="button" class="btn-primary" id="btn-export-diagnostics">导出脱敏诊断报告 (.json)</button>

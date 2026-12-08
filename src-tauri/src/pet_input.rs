@@ -10,8 +10,68 @@
 
 use crate::AppState;
 use serde::Serialize;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
+
+/// 计算桌宠输入轮询的自适应休眠间隔（ms）：
+/// - 锁屏/熄屏或超长无输入暂停态 -> 1000ms（几乎零 CPU 唤醒）
+/// - 连续 >= 3 秒无键鼠变化且光标不在桌宠窗口内 -> 100ms（降频 6 倍，省电降唤醒）
+/// - 正常活跃输入或光标在桌宠窗口内 -> 16ms（60Hz 丝滑跟手键鼠与像素穿透）
+pub fn compute_poll_sleep_ms(idle_ms: u64, cursor_in_win: bool, is_power_paused: bool) -> u64 {
+    if is_power_paused {
+        1000
+    } else if !cursor_in_win && idle_ms >= 3000 {
+        100
+    } else {
+        16
+    }
+}
+
+/// 锁屏或超长无键鼠活动阈值（默认 5 分钟自动进入低功耗画布休眠，轻动鼠标/按键即瞬醒）
+#[cfg(windows)]
+const POWER_PAUSE_IDLE_MS: u64 = 5 * 60 * 1000;
+
+#[cfg(windows)]
+fn is_session_locked_or_long_idle() -> Option<&'static str> {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetForegroundWindow, GetWindowThreadProcessId,
+    };
+
+    let fg = unsafe { GetForegroundWindow() };
+    if !fg.is_null() {
+        let mut pid = 0u32;
+        unsafe {
+            GetWindowThreadProcessId(fg, &mut pid);
+        }
+        if pid != 0 {
+            let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+            if !h.is_null() {
+                let mut buf = [0u16; 260];
+                let mut len = buf.len() as u32;
+                let ok = unsafe { QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut len) != 0 };
+                unsafe {
+                    CloseHandle(h);
+                }
+                if ok && len > 0 {
+                    let full = String::from_utf16_lossy(&buf[..len as usize]).to_ascii_lowercase();
+                    let name = full.rsplit('\\').next().unwrap_or("");
+                    if name == "lockapp.exe" || name == "logonui.exe" {
+                        return Some("lock_screen");
+                    }
+                }
+            }
+        }
+    }
+
+    if crate::sensors::ocr::get_input_idle_ms() >= POWER_PAUSE_IDLE_MS {
+        return Some("long_idle");
+    }
+    None
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct PetInputPulse {
@@ -279,6 +339,9 @@ pub fn spawn_pet_input_monitor(app: AppHandle) {
         let mut last_in_win = false;
         let mut cached_mon: Option<(f64, f64, f64, f64)> = None; // (mx, my, mw, mh)
         let mut geom_tick: u32 = 0;
+        let mut last_active_at = Instant::now();
+        let mut power_paused = false;
+        let mut power_check_tick: u32 = 0;
 
         loop {
             let active = {
@@ -303,6 +366,13 @@ pub fn spawn_pet_input_monitor(app: AppHandle) {
             };
 
             if !active {
+                if power_paused {
+                    power_paused = false;
+                    let _ = app.emit(
+                        "capsule://pet-power-pause",
+                        serde_json::json!({ "paused": false, "reason": "inactive" }),
+                    );
+                }
                 prev_keys.fill(false);
                 prev_generic_mods.fill(false);
                 prev_mouse.fill(false);
@@ -312,6 +382,36 @@ pub fn spawn_pet_input_monitor(app: AppHandle) {
                 last_in_win = false;
                 cached_mon = None;
                 tokio::time::sleep(Duration::from_millis(450)).await;
+                continue;
+            }
+
+            // 锁屏 / 熄屏或超长无输入感知：暂停骨骼 Canvas 重绘并把轮询降频至 1000ms
+            power_check_tick = power_check_tick.wrapping_add(1);
+            if power_paused || power_check_tick % 16 == 0 {
+                let pause_reason = is_session_locked_or_long_idle();
+                let next_paused = pause_reason.is_some();
+                if next_paused != power_paused {
+                    power_paused = next_paused;
+                    if !power_paused {
+                        last_active_at = Instant::now();
+                        needs_warmup = true;
+                    }
+                    let _ = app.emit(
+                        "capsule://pet-power-pause",
+                        serde_json::json!({
+                            "paused": power_paused,
+                            "reason": pause_reason.unwrap_or("resumed")
+                        }),
+                    );
+                }
+            }
+            if power_paused {
+                tokio::time::sleep(Duration::from_millis(compute_poll_sleep_ms(
+                    POWER_PAUSE_IDLE_MS,
+                    false,
+                    true,
+                )))
+                .await;
                 continue;
             }
 
@@ -511,6 +611,7 @@ pub fn spawn_pet_input_monitor(app: AppHandle) {
             let in_win_changed = cursor_in_win != last_in_win;
 
             if cursor_moved || in_win_changed || win_rect_changed || keys_changed || mouse_tap || mouse_changed {
+                last_active_at = Instant::now();
                 if cursor_ok {
                     last_cursor = Some((pt.x, pt.y));
                 }
@@ -557,7 +658,9 @@ pub fn spawn_pet_input_monitor(app: AppHandle) {
                 );
             }
 
-            tokio::time::sleep(Duration::from_millis(16)).await;
+            let idle_ms = last_active_at.elapsed().as_millis() as u64;
+            let sleep_ms = compute_poll_sleep_ms(idle_ms, cursor_in_win, false);
+            tokio::time::sleep(Duration::from_millis(sleep_ms)).await;
         }
     });
 }
@@ -609,5 +712,18 @@ mod tests {
             assert!(seen.contains(&r_vk));
             assert!(slot <= MAX_VISUAL_SLOT);
         }
+    }
+
+    #[test]
+    fn adaptive_poll_interval_scales_down_when_idle_and_pauses_on_lock() {
+        // 活跃态或光标在窗口内：满 60Hz（16ms）
+        assert_eq!(compute_poll_sleep_ms(0, false, false), 16);
+        assert_eq!(compute_poll_sleep_ms(2999, false, false), 16);
+        assert_eq!(compute_poll_sleep_ms(12000, true, false), 16);
+        // 连续 3 秒无输入且光标在窗口外：自动降频至 100ms（省电）
+        assert_eq!(compute_poll_sleep_ms(3000, false, false), 100);
+        assert_eq!(compute_poll_sleep_ms(60000, false, false), 100);
+        // 锁屏/超长无输入休眠态：1000ms
+        assert_eq!(compute_poll_sleep_ms(0, true, true), 1000);
     }
 }

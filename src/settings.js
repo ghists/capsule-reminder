@@ -15,6 +15,8 @@ import {
 } from "./shared/format.js";
 import { buildSettingsProvenanceDrawer } from "./shared/provenance.js";
 import { createCalendarController } from "./settings/calendar.js";
+import { createSkinMarketController } from "./settings/skin_market.js";
+import { createAboutAndUpdateController } from "./settings/about_update.js";
 
 const tauriGlobal = window.__TAURI__;
 const invoke = (cmd, args = {}) => tauriGlobal.core.invoke(cmd, args);
@@ -74,6 +76,8 @@ const parseStatsBarEl = document.getElementById("parse-stats-bar");
 const clickThroughEl = document.getElementById("cfg-click-through");
 const countdownModeEl = document.getElementById("cfg-countdown-mode");
 const hideInGameEl = document.getElementById("cfg-hide-in-game");
+const hideForceExesEl = document.getElementById("cfg-hide-force-exes");
+const hideIgnoreExesEl = document.getElementById("cfg-hide-ignore-exes");
 const storageDirEl = document.getElementById("cfg-storage-dir");
 const syncTasksDirEl = document.getElementById("cfg-sync-tasks-dir");
 const storageSummaryBoxEl = document.getElementById("storage-summary-box");
@@ -706,6 +710,12 @@ function populateForm(cfg) {
   clickThroughEl.checked = Boolean(cfg.ui.floating_mode && cfg.ui.click_through);
   countdownModeEl.checked = Boolean(cfg.ui.countdown_mode);
   if (hideInGameEl) hideInGameEl.checked = cfg.ui.hide_in_game !== false;
+  if (hideForceExesEl) {
+    hideForceExesEl.value = Array.isArray(cfg.ui.hide_force_exes) ? cfg.ui.hide_force_exes.join(", ") : "";
+  }
+  if (hideIgnoreExesEl) {
+    hideIgnoreExesEl.value = Array.isArray(cfg.ui.hide_ignore_exes) ? cfg.ui.hide_ignore_exes.join(", ") : "";
+  }
 
   setEdgeSelection(cfg.ui.dock_edge || "right");
   const pct = Math.round((cfg.ui.dock_y_ratio ?? 0.5) * 100);
@@ -910,6 +920,18 @@ function collectConfig() {
         : 30,
       pet_peek_edge: savedConfig?.ui?.pet_peek_edge || "none",
       hide_in_game: hideInGameEl ? hideInGameEl.checked : savedConfig?.ui?.hide_in_game !== false,
+      hide_force_exes: hideForceExesEl
+        ? hideForceExesEl.value
+            .split(/[,，;\n\r]+/)
+            .map((s) => s.trim())
+            .filter(Boolean)
+        : savedConfig?.ui?.hide_force_exes || [],
+      hide_ignore_exes: hideIgnoreExesEl
+        ? hideIgnoreExesEl.value
+            .split(/[,，;\n\r]+/)
+            .map((s) => s.trim())
+            .filter(Boolean)
+        : savedConfig?.ui?.hide_ignore_exes || [],
       countdown_mode: countdownModeEl.checked,
       ui_scale: (Number.isFinite(scaleNum) ? scaleNum : 100) / 100,
       opacity: (Number.isFinite(opNum) ? opNum : 100) / 100,
@@ -1076,12 +1098,15 @@ function activateTab(tab) {
   }
   if (tab === "llm") refreshParseStats();
   if (tab === "ui") refreshHotkeyStatus();
-  if (tab === "skins") refreshSkins();
+  if (tab === "skins") {
+    refreshSkins();
+    skinMarketCtrl?.ensureLoaded?.();
+  }
   if (tab === "system") refreshTasks();
   if (tab === "calendar") calCtrl?.refreshCalendarMonth();
   if (tab === "v2") refreshV2Status();
   if (tab === "storage") refreshStorageAndHistory();
-  if (tab === "about") refreshAboutDiagnostics();
+  if (tab === "about") aboutUpdateCtrl?.refreshAboutDiagnostics?.();
 }
 
 // 左侧导航切页
@@ -2745,8 +2770,6 @@ document.getElementById("btn-reset-changes").addEventListener("click", () => {
   }
 });
 
-let lastDiagSnapshot = null;
-
 async function refreshHotkeyStatus() {
   const statusEl = document.getElementById("hotkey-runtime-status");
   if (!statusEl) return;
@@ -2766,99 +2789,32 @@ async function refreshHotkeyStatus() {
   }
 }
 
-async function refreshAboutDiagnostics() {
-  const verEl = document.getElementById("about-version-pill");
-  const sumEl = document.getElementById("about-diag-summary");
-  if (!sumEl) return;
-  try {
-    const diag = await invoke("get_app_diagnostics");
-    lastDiagSnapshot = diag;
-    if (verEl && diag?.version) {
-      verEl.textContent = `v${diag.version}`;
+const skinMarketCtrl = createSkinMarketController({
+  invoke,
+  onSkinInstalled: async () => {
+    const active = await invoke("get_active_skin");
+    applySkinPayload(active);
+    if (savedConfig) {
+      savedConfig.ui.active_skin = active?.manifest?.id || "default";
     }
-    const hkText = diag?.hotkey?.warning
-      ? `${diag.hotkey.active || "未激活"}（⚠ ${diag.hotkey.warning}）`
-      : `${diag?.hotkey?.active || diag?.hotkey?.configured || "Alt+Shift+Space"}（正常）`;
-    const ocrText = diag?.ocr?.available
-      ? `就绪 (${diag.ocr.preferred_language || "zh-Hans-CN"})`
-      : "未检测到中文 OCR 语言包";
-    const extVer = diag?.companion_extension?.version || "0.2.4";
-    sumEl.innerHTML = [
-      `<div><b>版本与系统：</b>v${escapeHtml(diag?.version || "1.2.3")} · ${escapeHtml(diag?.os || "windows")} (${escapeHtml(diag?.arch || "x64")})</div>`,
-      `<div><b>全局热键：</b>${escapeHtml(hkText)}</div>`,
-      `<div><b>离线 OCR：</b>${escapeHtml(ocrText)}</div>`,
-      `<div><b>任务概况：</b>总计 ${diag?.task_total ?? 0} 条（启用 ${diag?.task_active ?? 0} / 待确认 ${diag?.task_pending ?? 0}）</div>`,
-      `<div><b>感知开关：</b>无感识屏 ${diag?.sensors?.screen_enabled ? "开启" : "关闭"} · 剪贴板识图 ${diag?.sensors?.clipboard_enabled ? "开启" : "关闭"} · 开机自启 ${diag?.sensors?.autostart ? "开启" : "关闭"}</div>`,
-      `<div><b>伴侣扩展：</b>v${escapeHtml(extVer)} · 数据目录 <code>${escapeHtml(diag?.data_dir || "")}</code></div>`,
-    ].join("");
-  } catch (err) {
-    sumEl.textContent = `读取诊断信息失败：${err}`;
-  }
-}
-
-document.getElementById("btn-refresh-diagnostics")?.addEventListener("click", refreshAboutDiagnostics);
-
-document.getElementById("btn-export-diagnostics")?.addEventListener("click", async () => {
-  const fbEl = document.getElementById("about-diag-feedback");
-  if (fbEl) fbEl.textContent = "";
-  try {
-    const outPath = await invoke("export_diagnostic_report", { path: null });
-    if (outPath && fbEl) {
-      fbEl.textContent = `已导出脱敏诊断报告：${outPath}`;
-      fbEl.dataset.tone = "ok";
+    await refreshSkins();
+  },
+  onSkinActivated: (payload) => {
+    applySkinPayload(payload);
+    if (savedConfig) {
+      savedConfig.ui.active_skin = payload?.manifest?.id || "default";
     }
-    await refreshStorageAndHistory();
-  } catch (err) {
-    if (fbEl) {
-      fbEl.textContent = `导出失败：${err}`;
-      fbEl.dataset.tone = "error";
-    }
-  }
+    refreshSkins();
+  },
+  setFooterStatus,
 });
 
-document.getElementById("btn-copy-diag-summary")?.addEventListener("click", async () => {
-  const fbEl = document.getElementById("about-diag-feedback");
-  if (!lastDiagSnapshot) {
-    await refreshAboutDiagnostics();
-  }
-  const text = JSON.stringify(lastDiagSnapshot || {}, null, 2);
-  try {
-    await navigator.clipboard.writeText(text);
-    if (fbEl) {
-      fbEl.textContent = "已复制运行环境诊断摘要（不含密钥与任务明细）";
-      fbEl.dataset.tone = "ok";
-    }
-  } catch (err) {
-    if (fbEl) {
-      fbEl.textContent = `复制失败：${err}`;
-      fbEl.dataset.tone = "error";
-    }
-  }
-});
-
-document.getElementById("btn-replay-onboarding")?.addEventListener("click", async () => {
-  const fbEl = document.getElementById("about-diag-feedback");
-  try {
-    await emitEvent("capsule://replay-onboarding", {});
-    if (fbEl) {
-      fbEl.textContent = "已在主胶囊窗口打开首次上手引导卡片";
-      fbEl.dataset.tone = "ok";
-    }
-  } catch (err) {
-    if (fbEl) {
-      fbEl.textContent = `唤醒引导失败：${err}`;
-      fbEl.dataset.tone = "error";
-    }
-  }
-});
-
-document.getElementById("btn-about-open-ext")?.addEventListener("click", () => {
-  activateTab("v2");
-  const card = document.getElementById("btn-open-ext-dir");
-  if (card) {
-    card.scrollIntoView({ behavior: "smooth", block: "center" });
-    card.click();
-  }
+const aboutUpdateCtrl = createAboutAndUpdateController({
+  invoke,
+  emitEvent,
+  activateTab,
+  refreshStorageAndHistory,
+  openUrlSafe: openProvenanceUrlSafe,
 });
 
 async function init() {
@@ -2873,7 +2829,11 @@ async function init() {
     ]);
     applySkinPayload(skin);
     populateForm(cfg);
-    await Promise.all([refreshParseStats(), refreshHotkeyStatus(), refreshAboutDiagnostics()]);
+    await Promise.all([
+      refreshParseStats(),
+      refreshHotkeyStatus(),
+      aboutUpdateCtrl.refreshAboutDiagnostics(),
+    ]);
   } catch (err) {
     setFooterStatus(`初始化设置页面失败：${err}`, "error");
   }

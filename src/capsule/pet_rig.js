@@ -765,6 +765,16 @@ export function createPetRigEngine({
     return gameCtrl.getSnapshot();
   }
 
+  function nudgeAttention() {
+    earTwitchL = Math.max(earTwitchL, 0.92);
+    earTwitchR = Math.max(earTwitchR, 0.85);
+    lastActivityAt = performance.now();
+  }
+
+  function replaceGameProgress(raw) {
+    return gameCtrl.replaceProgress(raw);
+  }
+
   function triggerHappyBurst(durationBoost = 0.85) {
     const now = performance.now();
     lastActivityAt = now;
@@ -2142,6 +2152,8 @@ export function createPetRigEngine({
     hitTest,
     onInputPulse,
     triggerHappyBurst,
+    nudgeAttention,
+    replaceGameProgress,
     handleGameCommand,
     onGameClick,
     onGameKey,

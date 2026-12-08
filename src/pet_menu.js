@@ -1,5 +1,11 @@
-// Capsule Reminder v1.2.3 右键快捷控制浮窗逻辑（内嵌实时提醒胶囊 + 4款互动小游戏中心 + 可拖动 + 皮肤主题同步）
-import { loadPetGameProgress, getAffinityInfo } from "./capsule/pet_games.js";
+// Capsule Reminder 右键快捷控制浮窗逻辑（内嵌实时提醒胶囊 + 4款互动小游戏中心 + 可拖动 + 皮肤主题同步）
+import {
+  loadPetGameProgress,
+  hydratePetGameProgress,
+  normalizePetGameProgress,
+  savePetGameProgress,
+  getAffinityInfo,
+} from "./capsule/pet_games.js";
 
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
@@ -475,7 +481,7 @@ function renderMenuState(state) {
   brandIconEl.textContent = state.active_skin_is_rig ? "🎀" : ui.active_skin === "default" ? "💊" : "🐾";
   brandTitleEl.textContent = `提醒胶囊 · ${skinName}`;
   brandTitleEl.title = state.active_skin_name || skinName;
-  btnFootAboutEl.textContent = `版本 v${state.version || "1.2.3"}`;
+  btnFootAboutEl.textContent = state.version ? `检查更新 v${state.version}` : "检查更新";
 
   const dnd = Boolean(fatigue.dnd_mode);
   const floating = Boolean(ui.floating_mode);
@@ -933,7 +939,30 @@ btnSysSkinsEl.addEventListener("click", () => runMenuAction("open_settings_skins
 btnSysDatadirEl.addEventListener("click", () => runMenuAction("open_data_dir"));
 
 btnFootSkinsEl.addEventListener("click", () => runMenuAction("open_settings_skins"));
-btnFootAboutEl.addEventListener("click", () => runMenuAction("open_settings_about"));
+let checkingUpdate = false;
+btnFootAboutEl.addEventListener("click", async () => {
+  if (checkingUpdate) return;
+  checkingUpdate = true;
+  const oldLabel = btnFootAboutEl.textContent;
+  btnFootAboutEl.textContent = "检查中...";
+  try {
+    const res = await invoke("check_github_update");
+    if (res?.has_update) {
+      showInlineToast(`发现新版本 v${res.latest_version}，正在打开下载页`, "ok", 3200);
+      if (res.html_url) {
+        invoke("open_provenance_url", { url: res.html_url }).catch(() => {});
+      }
+    } else {
+      showInlineToast(`当前 v${res?.current_version || menuState?.version || ""} 已是最新版本`, "ok", 2600);
+    }
+  } catch (err) {
+    showInlineToast(`检查更新失败，可点关于页重试`, "error", 2800);
+    console.error("检查更新失败", err);
+  } finally {
+    checkingUpdate = false;
+    btnFootAboutEl.textContent = oldLabel;
+  }
+});
 btnFootQuitEl.addEventListener("click", () => runMenuAction("quit"));
 
 window.addEventListener("keydown", (e) => {
@@ -974,11 +1003,19 @@ setInterval(() => {
   await listen("capsule://pet-game-sync", (event) => {
     renderPetGameSection(event.payload || null);
   });
+  await listen("capsule://pet-progress-updated", (event) => {
+    if (event.payload) {
+      const normalized = normalizePetGameProgress(event.payload);
+      savePetGameProgress(normalized, { skipDiskSync: true });
+      renderPetGameSection({ progress: normalized });
+    }
+  });
   await listen("capsule://countdown-updated", (event) => {
     if (menuState && event.payload) {
       menuState.countdown = event.payload;
       renderMiniCountdown(event.payload);
     }
   });
+  await hydratePetGameProgress(invoke);
   await refreshMenuState();
 })();

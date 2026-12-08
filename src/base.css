@@ -289,6 +289,100 @@ body {
   }
 }
 
+/* 桌宠头顶临期提醒漫画轻气泡（距离提醒 <=5 分钟时短暂浮现，可点击直接展开胶囊） */
+.pet-soon-bubble {
+  position: absolute;
+  top: 7%;
+  left: 50%;
+  z-index: 4;
+  max-width: 86%;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1.5px solid color-mix(in srgb, var(--accent-color, #a3e635) 70%, rgba(255, 255, 255, 0.7));
+  background: rgba(18, 22, 32, 0.92);
+  color: #f8fafc;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.25;
+  overflow: visible;
+  cursor: pointer;
+  translate: -50% 0;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.36);
+  animation: pet-soon-pop 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.pet-soon-text {
+  display: block;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pet-soon-bubble::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: -5px;
+  width: 8px;
+  height: 8px;
+  background: rgba(18, 22, 32, 0.92);
+  border-right: 1.5px solid color-mix(in srgb, var(--accent-color, #a3e635) 70%, rgba(255, 255, 255, 0.7));
+  border-bottom: 1.5px solid color-mix(in srgb, var(--accent-color, #a3e635) 70%, rgba(255, 255, 255, 0.7));
+  transform: translateX(-50%) rotate(45deg);
+}
+
+.pet-soon-bubble.is-urgent {
+  border-color: rgba(248, 113, 113, 0.92);
+  background: rgba(48, 16, 24, 0.94);
+  color: #ffe4e6;
+}
+
+.pet-soon-bubble.is-urgent::after {
+  background: rgba(48, 16, 24, 0.94);
+  border-right-color: rgba(248, 113, 113, 0.92);
+  border-bottom-color: rgba(248, 113, 113, 0.92);
+}
+
+#capsule[data-pet-peek="right"] .pet-soon-bubble {
+  left: auto;
+  right: 8px;
+  top: 12%;
+  translate: 0 0;
+}
+
+#capsule[data-pet-peek="right"] .pet-soon-bubble::after {
+  left: auto;
+  right: 18px;
+  transform: rotate(45deg);
+}
+
+#capsule[data-pet-peek="left"] .pet-soon-bubble {
+  left: 8px;
+  top: 12%;
+  translate: 0 0;
+}
+
+#capsule[data-pet-peek="left"] .pet-soon-bubble::after {
+  left: 18px;
+  transform: rotate(45deg);
+}
+
+#capsule[data-pet-game]:not([data-pet-game=""]) .pet-soon-bubble {
+  display: none !important;
+}
+
+@keyframes pet-soon-pop {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.92);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
 /* 桌宠互动小游戏极简右上角退出药丸（仅游戏中显示） */
 .pet-game-hud {
   position: absolute;
