@@ -200,20 +200,24 @@ $timer.Start()
       `应识别全屏窗口标题: ${JSON.stringify(fsStatus)}`,
     );
 
-    // 3) 关闭全屏视频窗口，确认防抖后自动恢复显示
+    // 3) 关闭全屏视频窗口，确认防抖后快速自动恢复显示（前台事件即时唤醒 + 隐藏期 350ms 高频复查）
+    const restoreStartedAt = Date.now();
     fs.writeFileSync(signalFile, "close", "utf8");
     let restoredStatus = null;
-    for (let i = 0; i < 25; i++) {
-      await sleep(250);
+    for (let i = 0; i < 60; i++) {
+      await sleep(100);
       restoredStatus = await cdp.eval(`window.__TAURI__.core.invoke("get_game_hide_status")`);
       if (restoredStatus?.hidden === false) break;
     }
-    console.log("[STEP 3] 退出全屏后恢复状态:", JSON.stringify(restoredStatus));
+    const restoreMs = Date.now() - restoreStartedAt;
+    console.log("[STEP 3] 退出全屏后恢复状态:", JSON.stringify(restoredStatus), `耗时 ${restoreMs}ms`);
     assert.equal(
       restoredStatus?.hidden,
       false,
       `退出全屏后应自动恢复显示: ${JSON.stringify(restoredStatus)}`,
     );
+    // 关闭窗口由 150ms 定时器轮询信号文件触发，扣除该延迟后仍应在 1.6s 内恢复
+    assert(restoreMs <= 1600, `退出全屏后恢复过慢: ${restoreMs}ms`);
     console.log("[PASS] 真机 Win32 全屏视频自动隐藏与普通最大化 0 误伤 E2E 全部通过！");
   } finally {
     cdp?.close();

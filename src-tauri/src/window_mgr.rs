@@ -1188,6 +1188,36 @@ pub fn apply_game_auto_hide(app: &AppHandle, hidden: bool, game_name: Option<Str
                 if let Some(win) = handle.get_webview_window("main") {
                     show_window_no_activate(&win);
                     let _ = win.set_always_on_top(true);
+                    // 独占全屏游戏常会临时切换分辨率，把桌宠挤出屏幕外：恢复时若不在任何显示器内则重新贴边校准
+                    #[cfg(windows)]
+                    {
+                        use windows_sys::Win32::Graphics::Gdi::{
+                            MonitorFromWindow, MONITOR_DEFAULTTONULL,
+                        };
+                        let off_screen = win
+                            .hwnd()
+                            .map(|h| unsafe {
+                                MonitorFromWindow(
+                                    h.0 as windows_sys::Win32::Foundation::HWND,
+                                    MONITOR_DEFAULTTONULL,
+                                )
+                                .is_null()
+                            })
+                            .unwrap_or(false);
+                        let is_idle = st
+                            .window_mode
+                            .read()
+                            .map(|m| m.as_str() == "idle")
+                            .unwrap_or(false);
+                        if off_screen && is_idle {
+                            let _ = apply_capsule_window_geometry_opts(
+                                &handle,
+                                "idle",
+                                None,
+                                Some(false),
+                            );
+                        }
+                    }
                 }
             }
         }

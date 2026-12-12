@@ -9,7 +9,6 @@ use crate::models::SkinPayload;
 use tauri::menu::{CheckMenuItemBuilder, MenuBuilder, MenuItemBuilder, SubmenuBuilder};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager};
-use tauri_plugin_autostart::ManagerExt as AutostartManagerExt;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
 use tauri_plugin_notification::NotificationExt;
 /// 绑定或更新全局热键（先清除旧热键再注册新热键）
@@ -105,17 +104,9 @@ pub fn register_hotkey_with_fallback(app: &AppHandle, preferred: &str) -> (Optio
     (None, Some(warn))
 }
 
-/// 同步系统开机自启状态（失败仅记日志，不中断主流程）
-pub fn sync_autostart(app: &AppHandle, enabled: bool) {
-    let autostart = app.autolaunch();
-    let result = if enabled {
-        autostart.enable()
-    } else {
-        autostart.disable()
-    };
-    if let Err(e) = result {
-        eprintln!("[autostart] 同步开机自启({enabled})失败: {e}");
-    }
+/// 同步系统开机自启状态（任务计划登录即启动优先，后台线程执行，失败仅记日志，不中断主流程）
+pub fn sync_autostart(_app: &AppHandle, enabled: bool) {
+    crate::autostart::sync_in_background(enabled);
 }
 
 /// 统一执行皮肤切换、持久化并更新托盘与前端

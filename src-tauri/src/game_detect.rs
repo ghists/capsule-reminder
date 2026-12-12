@@ -580,8 +580,10 @@ pub fn classify_auto_hide_window_with_rules(
     }
 
     // 7) Windows 全屏通知态（D3D 全屏 / QUNS_BUSY）或未列出的全屏游戏/全屏播放器窗口
+    //    注意：QUNS_BUSY 常在退出游戏/副屏全屏后滞留，单凭通知态会把普通窗口误判为游戏而迟迟不恢复桌宠，
+    //    因此必须同时满足「窗口本身铺满显示器」才判定。
     if !is_helper {
-        if is_fullscreen_notif || is_near_fullscreen {
+        if is_near_fullscreen || (is_fullscreen_notif && is_true_fullscreen) {
             return Some(AutoHideTarget::Game(clean_display_name(
                 exe_name,
                 window_title,
@@ -644,7 +646,6 @@ impl GameHideTracker {
         Self::default()
     }
 
-    #[cfg(test)]
     pub fn is_hidden(&self) -> bool {
         self.hidden
     }
@@ -1167,7 +1168,94 @@ mod win_impl {
     }
 }
 
-/// 启动极轻量 PC 游戏前台哨兵线程（~0.85s 轮询，反作弊安全，支持内核反作弊进程名快照与多屏防穿帮）
+/// 前台窗口切换 / 最小化事件唤醒器（SetWinEventHook 进程外钩子，零注入、反作弊安全）。
+/// 退出游戏 / Alt+Tab / 最小化时立即唤醒哨兵重新评估，而不必等待下一个轮询周期。
+#[cfg(windows)]
+mod fg_events {
+    use std::sync::{Arc, OnceLock};
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        DispatchMessageW, GetMessageW, TranslateMessage, EVENT_SYSTEM_FOREGROUND,
+        EVENT_SYSTEM_MINIMIZEEND, EVENT_SYSTEM_MINIMIZESTART, MSG, WINEVENT_OUTOFCONTEXT,
+        WINEVENT_SKIPOWNPROCESS,
+    };
+
+    static WAKE: OnceLock<Arc<tokio::sync::Notify>> = OnceLock::new();
+
+    unsafe extern "system" fn on_win_event(
+        _hook: HWINEVENTHOOK,
+        _event: u32,
+        _hwnd: HWND,
+        _id_object: i32,
+        _id_child: i32,
+        _thread: u32,
+        _time: u32,
+    ) {
+        if let Some(n) = WAKE.get() {
+            n.notify_one();
+        }
+    }
+
+    /// 获取（首次调用时启动钩子线程）前台变化唤醒信号
+    pub fn wake_signal() -> Arc<tokio::sync::Notify> {
+        let mut started = false;
+        let notify = WAKE
+            .get_or_init(|| {
+                started = true;
+                Arc::new(tokio::sync::Notify::new())
+            })
+            .clone();
+        if started {
+            let _ = std::thread::Builder::new()
+                .name("capsule-fg-hook".into())
+                .spawn(|| unsafe {
+                    let flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
+                    let h1 = SetWinEventHook(
+                        EVENT_SYSTEM_FOREGROUND,
+                        EVENT_SYSTEM_FOREGROUND,
+                        std::ptr::null_mut(),
+                        Some(on_win_event),
+                        0,
+                        0,
+                        flags,
+                    );
+                    let h2 = SetWinEventHook(
+                        EVENT_SYSTEM_MINIMIZESTART,
+                        EVENT_SYSTEM_MINIMIZEEND,
+                        std::ptr::null_mut(),
+                        Some(on_win_event),
+                        0,
+                        0,
+                        flags,
+                    );
+                    if h1.is_null() && h2.is_null() {
+                        eprintln!("[game_detect] 前台事件钩子注册失败，退回纯轮询");
+                        return;
+                    }
+                    let mut msg: MSG = std::mem::zeroed();
+                    while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+                        TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
+                });
+        }
+        notify
+    }
+}
+
+/// 哨兵轮询间隔：已隐藏时高频复查以便第一时间恢复（看视频时键鼠空闲也不降频），未隐藏时空闲降频省电
+pub fn compute_hide_monitor_sleep_ms(currently_hidden: bool, idle_ms: u64) -> u64 {
+    if currently_hidden {
+        350
+    } else if idle_ms >= 5 * 60 * 1000 {
+        1800
+    } else {
+        850
+    }
+}
+
+/// 启动极轻量 PC 游戏前台哨兵线程（前台事件即时唤醒 + 自适应轮询，反作弊安全，支持内核反作弊进程名快照与多屏防穿帮）
 pub fn spawn_game_hide_monitor(app: AppHandle) {
     #[cfg(not(windows))]
     {
@@ -1183,6 +1271,7 @@ pub fn spawn_game_hide_monitor(app: AppHandle) {
         let own_pid = std::process::id();
         let mut tracker = GameHideTracker::new();
         let mut probe_cache = win_impl::ForegroundProbeCache::default();
+        let fg_wake = fg_events::wake_signal();
 
         loop {
             let (feature_enabled, custom_rules) = {
@@ -1233,8 +1322,14 @@ pub fn spawn_game_hide_monitor(app: AppHandle) {
             }
 
             let idle_ms = crate::sensors::ocr::get_input_idle_ms();
-            let sleep_ms = if idle_ms >= 5 * 60 * 1000 { 1800 } else { 850 };
-            tokio::time::sleep(Duration::from_millis(sleep_ms)).await;
+            let sleep_ms = compute_hide_monitor_sleep_ms(tracker.is_hidden(), idle_ms as u64);
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_millis(sleep_ms)) => {}
+                _ = fg_wake.notified() => {
+                    // 稍等窗口切换动画 / 全屏退出重绘完成再评估，并合并连续事件
+                    tokio::time::sleep(Duration::from_millis(140)).await;
+                }
+            }
         }
     });
 }
@@ -1330,9 +1425,20 @@ mod tests {
                 "Retro Pixel Quest",
                 "",
                 true,
-                false
+                true
             ),
             Some("Retro Pixel Quest".to_string())
+        );
+        // 仅有全屏通知态（可能为残留）但窗口并未铺满屏幕：不再误判为游戏
+        assert_eq!(
+            classify_windows_game(
+                r"D:\Retro\UnknownGame.exe",
+                "Retro Pixel Quest",
+                "",
+                true,
+                false
+            ),
+            None
         );
         assert_eq!(classify_windows_game("", "Desktop", "", false, false), None);
     }
@@ -1586,6 +1692,41 @@ mod tests {
     }
 
     #[cfg(windows)]
+    #[test]
+    fn lingering_quns_busy_never_hides_normal_windows_and_hidden_state_polls_fast() {
+        // 退出游戏后 QUNS_BUSY 残留：普通非全屏浏览器/IDE 不得再被判定为游戏
+        assert_eq!(
+            classify_auto_hide_window(
+                r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+                "新标签页 - Google Chrome",
+                "Chrome_WidgetWin_1",
+                true,
+                false,
+                false
+            ),
+            None
+        );
+        assert_eq!(
+            classify_auto_hide_window(r"D:\Tools\notes.exe", "我的笔记", "NotesWnd", true, false, false),
+            None
+        );
+        // 真正铺满屏幕的未知全屏程序在通知态下仍然隐藏
+        assert!(classify_auto_hide_window(
+            r"D:\Tools\notes.exe",
+            "我的笔记",
+            "NotesWnd",
+            true,
+            true,
+            false
+        )
+        .is_some());
+
+        // 隐藏期间即使长时间无键鼠输入（看视频）也保持 350ms 高频复查，保证退出后第一时间恢复
+        assert_eq!(compute_hide_monitor_sleep_ms(true, 30 * 60 * 1000), 350);
+        assert_eq!(compute_hide_monitor_sleep_ms(false, 1_000), 850);
+        assert_eq!(compute_hide_monitor_sleep_ms(false, 6 * 60 * 1000), 1800);
+    }
+
     #[test]
     fn snapshot_fallback_resolves_current_process_name_without_open_process() {
         let mut cache = win_impl::ForegroundProbeCache::default();

@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod autostart;
 mod backup;
 mod commands;
 mod companion_ext;
@@ -387,7 +388,33 @@ fn main() {
                 eprintln!("[hotkey] {w}");
             }
 
-            sync_autostart(&handle, autostart_enabled);
+            // 仅在开启时启动自愈（修正被移动/覆盖安装后的路径）；关闭状态由用户显式切换时再清理，避免隔离测试误删系统自启项
+            if autostart_enabled {
+                sync_autostart(&handle, true);
+            }
+            // 开机自启时任务栏 / 工作区 / DPI 可能在登录后数秒内才稳定，延时两次重新贴边校准，杜绝桌宠落在屏幕外或位置错乱
+            if autostart::is_autostart_launch() {
+                let realign_handle = handle.clone();
+                tauri::async_runtime::spawn(async move {
+                    for delay_ms in [3000u64, 9000] {
+                        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                        let h = realign_handle.clone();
+                        let _ = realign_handle.run_on_main_thread(move || {
+                            let st = h.state::<AppState>();
+                            let is_idle = st
+                                .window_mode
+                                .read()
+                                .map(|m| m.as_str() == "idle")
+                                .unwrap_or(false);
+                            let hidden = st.game_hidden.load(Ordering::Acquire);
+                            let dragging = st.drag_offset.lock().map(|g| g.is_some()).unwrap_or(false);
+                            if is_idle && !hidden && !dragging {
+                                let _ = apply_capsule_window_geometry_opts(&h, "idle", None, Some(false));
+                            }
+                        });
+                    }
+                });
+            }
             scheduler::spawn_scheduler(handle.clone());
             ingest_server::spawn_ingest_server(handle.clone());
             sensors::spawn_sensors(handle.clone());
