@@ -103,6 +103,7 @@ let leaveCollapseTimer = null;
 let countdownTimer = null;
 let cdTickTimer = null;
 let expandOpenedAt = 0;
+let expandOpenedByHover = false;
 let suppressBlurUntil = 0;
 let suppressClickUntil = 0;
 let isPointerInside = false;
@@ -304,6 +305,7 @@ function syncWindowHeight() {
 
 function shouldKeepExpandedOnLeave() {
   if (isFloatingMode() || isDragging || isBusy) return true;
+  if (!expandOpenedByHover) return true;
   if (Date.now() < suppressBlurUntil || nlInputEl.value.trim().length > 0) return true;
   if (currentSubview === "preview" || currentSubview === "edit" || currentSubview === "clarify") {
     return true;
@@ -351,10 +353,20 @@ async function enterState(nextState, options = {}) {
   if (nextState === "idle") {
     stopCountdownLoop();
     stopCdDisplayLoop();
+    expandOpenedByHover = false;
     const curPhase = capsuleEl.dataset.phase || "hidden";
 
     if (currentState === "idle" && curPhase === "hidden") {
-      await invoke("set_capsule_window_state", { mode: "idle", height: null });
+      try {
+        await invoke("set_capsule_window_state", { mode: "idle", height: null });
+      } catch (err) {
+        console.error("同步待机窗口失败", err);
+      }
+      if (seq === transitionSeq && currentState === "idle") {
+        delete capsuleEl.dataset.petResizing;
+        skinMediaCtrl?.setPetPose("idle");
+        skinMediaCtrl?.renderSkinAvatar("idle");
+      }
       return;
     }
 
@@ -387,15 +399,17 @@ async function enterState(nextState, options = {}) {
         console.error("收缩窗口失败", err);
       }
       if (seq !== transitionSeq) return;
-      // 等待窗口收缩完成并稳定视口尺寸后再显示桌宠，避免在展开尺寸下闪现变大再缩小
-      requestAnimationFrame(() => {
-        requestAnimationFrame(() => {
-          if (seq !== transitionSeq || currentState !== "idle") return;
-          delete capsuleEl.dataset.petResizing;
-          skinMediaCtrl?.setPetPose("idle");
-          skinMediaCtrl?.renderSkinAvatar("idle");
-        });
-      });
+      // 等待窗口收缩完成并稳定视口尺寸后再显示桌宠；附加超时兜底防止 rAF 暂停时桌宠一直不可见
+      let petRevealed = false;
+      const revealPet = () => {
+        if (petRevealed || seq !== transitionSeq || currentState !== "idle") return;
+        petRevealed = true;
+        delete capsuleEl.dataset.petResizing;
+        skinMediaCtrl?.setPetPose("idle");
+        skinMediaCtrl?.renderSkinAvatar("idle");
+      };
+      requestAnimationFrame(() => requestAnimationFrame(revealPet));
+      setTimeout(revealPet, 120);
     }, LEAVE_ANIMATION_MS);
     return;
   }
@@ -484,8 +498,13 @@ async function enterState(nextState, options = {}) {
   if (nextState === "expand") {
     stopCdDisplayLoop();
     expandOpenedAt = Date.now();
+    expandOpenedByHover = Boolean(options.fromHover);
+    if (!options.fromHover && !isFloatingMode()) {
+      // 显式点击展开（桌宠/感叹号/预告气泡/展开处理）给予焦点稳定保护期，杜绝窗口缩放定位瞬间被误收起
+      suppressBlurUntil = Math.max(suppressBlurUntil, Date.now() + 900);
+    }
     if (wasIdle && !isFloatingMode()) capsuleEl.dataset.phase = "hidden";
-    await refreshTasks();
+    await Promise.all([refreshTasks(), missedDigestCtrl?.refresh?.()]);
     if (seq !== transitionSeq) return;
 
     if (options.preview) {
@@ -505,11 +524,15 @@ async function enterState(nextState, options = {}) {
       ? Math.round(64 * scale)
       : Math.round((options.height ?? 340) * scale);
     const targetHeight = Math.max(minExpandH, measurePanelHeight(isClickThrough() ? 72 : 280));
-    await invoke("set_capsule_window_state", {
-      mode: "expand",
-      height: targetHeight,
-      focus: shouldFocusWindow && !isClickThrough() ? true : false,
-    });
+    try {
+      await invoke("set_capsule_window_state", {
+        mode: "expand",
+        height: targetHeight,
+        focus: shouldFocusWindow && !isClickThrough() ? true : false,
+      });
+    } catch (err) {
+      console.error("展开胶囊窗口失败", err);
+    }
     if (seq !== transitionSeq) return;
 
     playShowReveal(wasIdle, seq, () => {
@@ -1900,8 +1923,7 @@ async function init() {
     const idleLike =
       currentState === "idle" ||
       currentState === "toast" ||
-      capsuleEl.dataset.phase === "leaving" ||
-      capsuleEl.dataset.phase === "hidden";
+      capsuleEl.dataset.phase === "leaving";
     if (!isFloatingMode() && idleLike) {
       await enterState("toast", { afkDigest: payload, focusInput: false });
     } else if (currentState === "expand") {
@@ -2049,8 +2071,7 @@ async function init() {
       !isFloatingMode() &&
       (currentState === "idle" ||
         currentState === "toast" ||
-        capsuleEl.dataset.phase === "leaving" ||
-        capsuleEl.dataset.phase === "hidden");
+        capsuleEl.dataset.phase === "leaving");
     if (canToast) {
       await enterState("toast", { payload, focusInput: false });
     } else if (currentState === "expand") {
@@ -2065,8 +2086,7 @@ async function init() {
       currentState === "idle" ||
       currentState === "toast" ||
       currentState === "suggest" ||
-      capsuleEl.dataset.phase === "leaving" ||
-      capsuleEl.dataset.phase === "hidden";
+      capsuleEl.dataset.phase === "leaving";
     if (idleLike && !isFloatingMode()) {
       await enterState("suggest", { task: payload.task, reason: payload.reason, focusInput: false });
       if (skinMediaCtrl?.getCurrentSkin()?.assets?.sound_suggest) skinMediaCtrl.playCueSound("suggest");

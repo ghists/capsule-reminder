@@ -472,8 +472,12 @@ pub fn apply_capsule_window_geometry_opts(
             _ => {
                 set_window_no_activate(&window, false);
                 if is_game_hidden {
+                    state.game_did_hide_window.store(true, Ordering::Release);
                     let _ = window.hide();
                 } else {
+                    if !window.is_visible().unwrap_or(true) {
+                        show_window_no_activate(&window);
+                    }
                     let _ = window.set_always_on_top(true);
                 }
             }
@@ -1237,17 +1241,17 @@ pub fn set_pet_passthrough(app: &AppHandle, enabled: bool) -> Result<bool, Strin
         .get_webview_window("main")
         .ok_or_else(|| "未找到主胶囊窗口".to_string())?;
     let state = app.state::<AppState>();
+    let mode_guard = state
+        .window_mode
+        .read()
+        .map_err(|_| "读取窗口模式锁失败".to_string())?;
     let allow = {
         let is_pet = state
             .active_skin_layout
             .read()
             .map(|l| l.is_pet_mode())
             .unwrap_or(false);
-        let is_idle = state
-            .window_mode
-            .read()
-            .map(|m| m.as_str() == "idle")
-            .unwrap_or(false);
+        let is_idle = mode_guard.as_str() == "idle";
         let is_floating = state
             .config
             .read()
@@ -1281,6 +1285,7 @@ pub fn set_pet_passthrough(app: &AppHandle, enabled: bool) -> Result<bool, Strin
             .set_ignore_cursor_events(enabled)
             .map_err(|e| format!("设置桌宠透明穿透失败: {e}"))?;
     }
+    drop(mode_guard);
     Ok(enabled)
 }
 

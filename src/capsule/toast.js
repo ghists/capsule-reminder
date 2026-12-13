@@ -394,9 +394,10 @@ export function createToastController({
   });
 
   btnToastOpenDigestEl?.addEventListener("click", async () => {
+    clearToastTimers();
     activeAfkDigest = null;
     await refreshMissedDigest?.();
-    await enterState("expand", { subview: "upcoming", focusInput: false });
+    await enterState("expand", { subview: "upcoming", focusInput: true });
   });
 
   btnToastDismissDigestEl?.addEventListener("click", async () => {

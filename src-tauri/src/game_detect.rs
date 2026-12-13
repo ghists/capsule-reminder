@@ -1095,6 +1095,7 @@ mod win_impl {
         own_pid: u32,
         pet_hwnd: Option<isize>,
         rules: &CustomHideRules,
+        own_panel_active: bool,
     ) -> Option<String> {
         let mut qstate = 0i32;
         let q_ok = unsafe { SHQueryUserNotificationState(&mut qstate) == 0 };
@@ -1109,6 +1110,19 @@ mod win_impl {
             .filter(|m| !m.is_null());
 
         let fg = unsafe { GetForegroundWindow() };
+        let fg_is_own = if !fg.is_null() {
+            let mut fg_pid = 0u32;
+            unsafe {
+                GetWindowThreadProcessId(fg, &mut fg_pid);
+            }
+            fg_pid == own_pid
+        } else {
+            false
+        };
+        // 用户正主动展开胶囊/提醒/快捷菜单查看或处理提醒时，绝不因底层窗口触发自动隐藏把面板收走
+        if fg_is_own && own_panel_active {
+            return None;
+        }
         let fg_mon = if !fg.is_null() {
             let m = unsafe { MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) };
             if m.is_null() {
@@ -1308,8 +1322,22 @@ pub fn spawn_game_hide_monitor(app: AppHandle) {
                 .get_webview_window("main")
                 .and_then(|w| w.hwnd().ok())
                 .map(|h| h.0 as isize);
-            let detected =
-                win_impl::detect_active_game(&mut probe_cache, own_pid, pet_hwnd, &custom_rules);
+            let own_panel_active = {
+                let state = app.state::<AppState>();
+                let mode_active = state
+                    .window_mode
+                    .read()
+                    .map(|m| matches!(m.as_str(), "expand" | "countdown" | "alert"))
+                    .unwrap_or(false);
+                mode_active || state.pet_menu_visible.load(Ordering::Acquire)
+            };
+            let detected = win_impl::detect_active_game(
+                &mut probe_cache,
+                own_pid,
+                pet_hwnd,
+                &custom_rules,
+                own_panel_active,
+            );
             if let Some(transition) = tracker.evaluate(true, detected) {
                 match transition {
                     GameHideTransition::Hide(game_name) => {

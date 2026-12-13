@@ -651,7 +651,7 @@ export function createPetRigEngine({
   }
 
   function hitTest(normX, normY) {
-    if (!visible || !layers.length || !ctx || !canvasEl) return false;
+    if (!layers.length || !ctx || !canvasEl || canvasEl.hidden) return false;
     if (gameCtrl.isActive()) return true;
     if (!Number.isFinite(normX) || !Number.isFinite(normY)) return false;
     if (normX < 0 || normX > 1 || normY < 0 || normY > 1) return false;
