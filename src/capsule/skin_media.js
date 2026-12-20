@@ -386,9 +386,12 @@ export function createSkinMediaController({
 
   function setGameHidden(hidden) {
     const next = Boolean(hidden);
-    if (next === gameHidden) return;
+    const changed = next !== gameHidden;
     gameHidden = next;
-    syncPetRigVisibility();
+    // 退出隐藏态时无条件复查一次画布与穿透，确保 D3D 设备/分辨率恢复后的延时自愈总能唤醒首帧绘制
+    if (changed || !next) {
+      syncPetRigVisibility();
+    }
   }
 
   function renderPetSprite(poseOverride = null) {

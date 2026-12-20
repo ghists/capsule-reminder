@@ -237,7 +237,138 @@ $timer.Start()
     assert.equal(webviewRender?.winVis, true, `恢复后窗口应可见: ${JSON.stringify(webviewRender)}`);
     assert.equal(webviewRender?.docVis, "visible", `恢复后 WebView2 页面 visibilityState 应为 visible（防止 SetIsVisible(false) 残留导致透明空白）: ${JSON.stringify(webviewRender)}`);
     assert.equal(webviewRender?.rafFired, true, `恢复后 rAF 应立即恢复绘制: ${JSON.stringify(webviewRender)}`);
-    console.log("[PASS] 真机 Win32 全屏视频自动隐藏、WebView2 真实恢复与普通最大化 0 误伤 E2E 全部通过！");
+
+    // 5) 连续第 2 轮：模拟 PC 游戏窗口（窗口化即可触发隐藏）+ 独占全屏分辨率切换导致的隐藏窗口错位 -> 退出游戏自动恢复并重新贴边
+    await cdp.eval(`(async () => {
+      const cfg = await window.__TAURI__.core.invoke("get_config");
+      cfg.ui.hide_force_exes = ["powershell.exe"];
+      await window.__TAURI__.core.invoke("save_config", { config: cfg });
+      return true;
+    })()`);
+    const gameSigFile = path.join(dataDir, "game_mode.txt");
+    fs.writeFileSync(gameSigFile, "open", "utf8");
+    const gamePsScript = `
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+$form = New-Object System.Windows.Forms.Form
+$form.Text = "模拟游戏窗口 - 回归测试"
+$form.BackColor = [System.Drawing.Color]::DarkSlateGray
+$form.StartPosition = "Manual"
+$form.Bounds = New-Object System.Drawing.Rectangle(180, 140, 860, 560)
+$form.TopMost = $true
+$sig = ${JSON.stringify(gameSigFile)}
+$timer = New-Object System.Windows.Forms.Timer
+$timer.Interval = 120
+$timer.Add_Tick({
+  if (-not (Test-Path $sig)) { $form.Close(); return }
+  $m = (Get-Content -Raw $sig).Trim()
+  if ($m -eq "close") { $form.Close(); return }
+})
+$timer.Start()
+$form.Add_Shown({ $form.Activate() })
+[void]$form.ShowDialog()
+`;
+    const gameProc = spawn("powershell.exe", ["-NoProfile", "-STA", "-Command", gamePsScript], {
+      stdio: "ignore",
+    });
+    try {
+      let gameHideStatus = null;
+      for (let i = 0; i < 20; i++) {
+        await sleep(200);
+        gameHideStatus = await cdp.eval(`window.__TAURI__.core.invoke("get_game_hide_status")`);
+        if (gameHideStatus?.hidden === true) break;
+      }
+      console.log("[STEP 5a] 模拟游戏窗口隐藏状态:", JSON.stringify(gameHideStatus));
+      assert.equal(gameHideStatus?.hidden, true, `游戏窗口应立即触发自动隐藏: ${JSON.stringify(gameHideStatus)}`);
+
+      // 在窗口隐藏期间模拟独占全屏游戏 4:3 分辨率切换：把隐藏态主 HWND 强行挤到屏幕中左部 (x=280, y=260)
+      const displaceScript = `
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public class DisplaceTest {
+    public delegate bool EnumProc(IntPtr hWnd, IntPtr lParam);
+    [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, IntPtr lp);
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, System.Text.StringBuilder sb, int max);
+    [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
+}
+"@
+$targetPid = ${proc.pid}
+$moved = $false
+$cb = [DisplaceTest+EnumProc]{
+    param($h, $l)
+    $p = [uint32]0; [void][DisplaceTest]::GetWindowThreadProcessId($h, [ref]$p)
+    if ($p -eq $targetPid) {
+        $sb = New-Object System.Text.StringBuilder 64
+        [void][DisplaceTest]::GetWindowText($h, $sb, 64)
+        if ($sb.ToString() -eq "Capsule Reminder") {
+            [void][DisplaceTest]::SetWindowPos($h, [IntPtr]::Zero, 280, 260, 0, 0, 0x0001 -bor 0x0004 -bor 0x0010)
+            $script:moved = $true
+            return $false
+        }
+    }
+    return $true
+}
+[void][DisplaceTest]::EnumWindows($cb, [IntPtr]::Zero)
+Write-Output $moved
+`;
+      await new Promise((resolve) => {
+        const dp = spawn("powershell.exe", ["-NoProfile", "-Command", displaceScript], { stdio: "ignore" });
+        dp.on("exit", () => resolve());
+      });
+
+      const gameRestoreStart = Date.now();
+      fs.writeFileSync(gameSigFile, "close", "utf8");
+      let gameRestored = null;
+      for (let i = 0; i < 60; i++) {
+        await sleep(100);
+        gameRestored = await cdp.eval(`window.__TAURI__.core.invoke("get_game_hide_status")`);
+        if (gameRestored?.hidden === false) break;
+      }
+      const gameRestoreMs = Date.now() - gameRestoreStart;
+      console.log("[STEP 5b] 退出游戏后恢复状态:", JSON.stringify(gameRestored), `耗时 ${gameRestoreMs}ms`);
+      assert.equal(gameRestored?.hidden, false, `退出游戏后应自动恢复: ${JSON.stringify(gameRestored)}`);
+      assert(gameRestoreMs <= 1600, `退出游戏后恢复过慢: ${gameRestoreMs}ms`);
+
+      // 等待 +450ms 自愈重贴边完成，检验连续第 2 轮恢复后 WebView2 仍真正可见、rAF 正常且窗口已自动回弹至屏幕右边缘
+      await sleep(600);
+      const cycle2Check = await cdp.eval(`(async () => {
+        const win = window.__TAURI__.window.getCurrentWindow();
+        const winVis = await win.isVisible();
+        const pos = await win.outerPosition();
+        const size = await win.outerSize();
+        const mon = await window.__TAURI__.window.currentMonitor();
+        const docVis = document.visibilityState;
+        const rafFired = await new Promise((resolve) => {
+          let done = false;
+          const timer = setTimeout(() => { if (!done) { done = true; resolve(false); } }, 650);
+          requestAnimationFrame(() => {
+            if (!done) { done = true; clearTimeout(timer); resolve(true); }
+          });
+        });
+        const monRight = mon ? mon.position.x + mon.size.width : 0;
+        const winRight = pos.x + size.width;
+        return { winVis, docVis, rafFired, posX: pos.x, winRight, monRight };
+      })()`);
+      console.log("[STEP 5c] 第 2 轮退出游戏恢复 + 分辨率位移重贴边实测:", JSON.stringify(cycle2Check));
+      assert.equal(cycle2Check?.winVis, true, `第 2 轮恢复后窗口应可见: ${JSON.stringify(cycle2Check)}`);
+      assert.equal(cycle2Check?.docVis, "visible", `第 2 轮恢复后 WebView2 应 visible: ${JSON.stringify(cycle2Check)}`);
+      assert.equal(cycle2Check?.rafFired, true, `第 2 轮恢复后 rAF 应正常绘制: ${JSON.stringify(cycle2Check)}`);
+      assert(
+        cycle2Check.monRight > 0 && Math.abs(cycle2Check.monRight - cycle2Check.winRight) <= 40,
+        `分辨率位移后应自动回弹贴边而非滞留在屏幕中间: ${JSON.stringify(cycle2Check)}`,
+      );
+    } finally {
+      try {
+        fs.writeFileSync(gameSigFile, "close", "utf8");
+      } catch {}
+      try {
+        if (gameProc?.pid) spawn("taskkill", ["/PID", String(gameProc.pid), "/T", "/F"], { stdio: "ignore" });
+      } catch {}
+    }
+
+    console.log("[PASS] 真机 Win32 全屏视频 + 多轮游戏隐藏恢复 + 分辨率错位重贴边 E2E 全部通过！");
   } finally {
     cdp?.close();
     try {

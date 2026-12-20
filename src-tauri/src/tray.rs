@@ -348,8 +348,14 @@ pub(crate) fn setup_tray(app: &AppHandle) -> Result<(), String> {
                 if let Some(win) = app.get_webview_window("main") {
                     let visible = win.is_visible().unwrap_or(false);
                     if visible {
+                        app.state::<AppState>()
+                            .user_hidden
+                            .store(true, std::sync::atomic::Ordering::Release);
                         let _ = win.hide();
                     } else {
+                        app.state::<AppState>()
+                            .user_hidden
+                            .store(false, std::sync::atomic::Ordering::Release);
                         let is_ct = app
                             .state::<AppState>()
                             .config
@@ -359,7 +365,7 @@ pub(crate) fn setup_tray(app: &AppHandle) -> Result<(), String> {
                         if is_ct {
                             let _ = apply_click_through(app, false);
                         }
-                        let _ = win.show();
+                        crate::focus_window_reliably(&win);
                         let _ = app.emit("capsule://force-expand", ());
                     }
                 }
@@ -419,6 +425,9 @@ pub(crate) fn setup_tray(app: &AppHandle) -> Result<(), String> {
                     let _ = apply_click_through(app, false);
                 }
                 if let Some(win) = app.get_webview_window("main") {
+                    app.state::<AppState>()
+                        .user_hidden
+                        .store(false, std::sync::atomic::Ordering::Release);
                     let already_expanded = win.is_visible().unwrap_or(false)
                         && !is_game_hidden
                         && !is_floating

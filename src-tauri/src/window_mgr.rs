@@ -164,8 +164,36 @@ fn set_window_no_activate(_window: &WebviewWindow, _enable: bool) {}
 
 #[cfg(windows)]
 pub(crate) fn set_webview_visible(window: &WebviewWindow, visible: bool) {
+    let hwnd_raw = window.hwnd().ok().map(|h| h.0 as isize);
     let _ = window.with_webview(move |wv| unsafe {
-        let _ = wv.controller().SetIsVisible(visible);
+        let ctrl = wv.controller();
+        if visible {
+            if let Some(raw) = hwnd_raw {
+                let hwnd_sys = raw as windows_sys::Win32::Foundation::HWND;
+                let mut rc = windows_sys::Win32::Foundation::RECT {
+                    left: 0,
+                    top: 0,
+                    right: 0,
+                    bottom: 0,
+                };
+                if windows_sys::Win32::UI::WindowsAndMessaging::GetClientRect(hwnd_sys, &mut rc)
+                    != 0
+                    && rc.right > rc.left
+                    && rc.bottom > rc.top
+                {
+                    let _ = ctrl.SetBounds(windows::Win32::Foundation::RECT {
+                        left: rc.left,
+                        top: rc.top,
+                        right: rc.right,
+                        bottom: rc.bottom,
+                    });
+                }
+            }
+            let _ = ctrl.SetIsVisible(true);
+            let _ = ctrl.NotifyParentWindowPositionChanged();
+        } else {
+            let _ = ctrl.SetIsVisible(false);
+        }
     });
 }
 
@@ -178,9 +206,8 @@ pub(crate) fn show_window_no_activate(window: &WebviewWindow) {
         SetWindowPos, ShowWindow, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
         SWP_SHOWWINDOW, SW_SHOWNOACTIVATE,
     };
-    // 必须同步恢复 WebView2 控制器可见性：win.hide() 会把 ICoreWebView2Controller::IsVisible 设为 FALSE，
-    // 仅调用 Win32 SetWindowPos(SWP_SHOWWINDOW) 会让外层窗口可见但网页完全透明空白、rAF 冻结
-    set_webview_visible(window, true);
+    // 顺序至关重要：必须先让父 HWND 可见并置顶，再调用 ICoreWebView2Controller::SetIsVisible(true) +
+    // SetBounds + NotifyParentWindowPositionChanged，确保 D3D 全屏退出/分辨率切换后 DirectComposition 表面必然重绘
     if let Ok(hwnd) = window.hwnd() {
         unsafe {
             let hwnd_sys = hwnd.0 as windows_sys::Win32::Foundation::HWND;
@@ -195,9 +222,11 @@ pub(crate) fn show_window_no_activate(window: &WebviewWindow) {
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
             );
         }
+        set_webview_visible(window, true);
     } else {
         let _ = window.show();
         let _ = window.set_always_on_top(true);
+        set_webview_visible(window, true);
     }
 }
 
@@ -215,7 +244,6 @@ pub(crate) fn focus_window_reliably(window: &WebviewWindow) {
         BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, SetForegroundWindow,
         SetWindowPos, HWND_TOPMOST, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
     };
-    set_webview_visible(window, true);
     let _ = window.show();
     let _ = window.set_always_on_top(true);
     if let Ok(hwnd) = window.hwnd() {
@@ -252,6 +280,7 @@ pub(crate) fn focus_window_reliably(window: &WebviewWindow) {
             }
         }
     }
+    set_webview_visible(window, true);
     let _ = window.set_focus();
 }
 
@@ -538,9 +567,9 @@ pub fn apply_capsule_window_geometry_opts(
             _ => {
                 set_window_no_activate(&window, false);
                 if is_game_hidden {
-                    state.game_did_hide_window.store(true, Ordering::Release);
+                    set_webview_visible(&window, false);
                     let _ = window.hide();
-                } else {
+                } else if !state.user_hidden.load(Ordering::Acquire) {
                     show_window_no_activate(&window);
                 }
             }
@@ -1222,10 +1251,12 @@ pub fn apply_dnd_mode(app: &AppHandle, enabled: bool) -> Result<Config, String> 
     Ok(updated_cfg)
 }
 
-/// 响应 PC 游戏前后台切换：进入游戏时在 UI 主线程原子隐藏主窗口与右键浮窗并通知前端暂停渲染，退出或切回桌面自动无焦点恢复
+/// 响应 PC 游戏/全屏视频前后台切换：进入时在 UI 主线程原子隐藏主窗口与右键浮窗并暂停 WebView2，
+/// 退出或切回桌面时无焦点恢复、立即重贴边并在 +450ms/+1200ms 延时自愈（覆盖独占全屏分辨率切换与 DWM 重置）
 pub fn apply_game_auto_hide(app: &AppHandle, hidden: bool, game_name: Option<String>) {
     let state = app.state::<AppState>();
     let prev_hidden = state.game_hidden.swap(hidden, Ordering::AcqRel);
+    let restore_gen = state.game_restore_gen.fetch_add(1, Ordering::AcqRel) + 1;
     if let Ok(mut guard) = state.active_game_name.write() {
         *guard = if hidden { game_name.clone() } else { None };
     }
@@ -1238,10 +1269,7 @@ pub fn apply_game_auto_hide(app: &AppHandle, hidden: bool, game_name: Option<Str
         if hidden {
             hide_pet_context_menu(&handle);
             if let Some(win) = handle.get_webview_window("main") {
-                let was_visible = win.is_visible().unwrap_or(true);
-                if was_visible {
-                    st.game_did_hide_window.store(true, Ordering::Release);
-                }
+                set_webview_visible(&win, false);
                 #[cfg(windows)]
                 if let Ok(hwnd) = win.hwnd() {
                     use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
@@ -1251,47 +1279,83 @@ pub fn apply_game_auto_hide(app: &AppHandle, hidden: bool, game_name: Option<Str
                 }
                 let _ = win.hide();
             }
-        } else {
-            let should_restore = st.game_did_hide_window.swap(false, Ordering::AcqRel);
-            if should_restore {
-                if let Some(win) = handle.get_webview_window("main") {
-                    show_window_no_activate(&win);
-                    let _ = win.set_always_on_top(true);
-                    // 独占全屏游戏常会临时切换分辨率，把桌宠挤出屏幕外：恢复时若不在任何显示器内则重新贴边校准
-                    #[cfg(windows)]
-                    {
-                        use windows_sys::Win32::Graphics::Gdi::{
-                            MonitorFromWindow, MONITOR_DEFAULTTONULL,
-                        };
-                        let off_screen = win
-                            .hwnd()
-                            .map(|h| unsafe {
-                                MonitorFromWindow(
-                                    h.0 as windows_sys::Win32::Foundation::HWND,
-                                    MONITOR_DEFAULTTONULL,
-                                )
-                                .is_null()
-                            })
-                            .unwrap_or(false);
+        } else if !st.user_hidden.load(Ordering::Acquire) {
+            if let Some(win) = handle.get_webview_window("main") {
+                let is_idle = st
+                    .window_mode
+                    .read()
+                    .map(|m| m.as_str() == "idle")
+                    .unwrap_or(false);
+                let is_floating = st
+                    .config
+                    .read()
+                    .map(|c| c.ui.floating_mode)
+                    .unwrap_or(false);
+                let is_dragging = st.drag_offset.lock().map(|g| g.is_some()).unwrap_or(false);
+
+                // 独占全屏游戏（如 4:3 拉伸或低分辨率切换）会把隐藏窗口挤压到屏幕内部，
+                // 因此恢复到待机态时无条件重新贴边校准，而不仅仅只在完全出屏时校准
+                if is_idle && !is_floating && !is_dragging {
+                    let _ = apply_capsule_window_geometry_opts(&handle, "idle", None, Some(false));
+                }
+                show_window_no_activate(&win);
+                let _ = win.set_always_on_top(true);
+            }
+
+            // 延时自愈：独占全屏游戏切回桌面时分辨率/DPI 与 DWM 合成恢复常耗时 300~1200ms，
+            // 若在恢复瞬间仍处于旧分辨率或 D3D 设备重置期，延时两次补做贴边与 WebView2 表面重同步
+            let heal_handle = handle.clone();
+            tauri::async_runtime::spawn(async move {
+                for (idx, delay_ms) in [450u64, 1200].into_iter().enumerate() {
+                    tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                    let h = heal_handle.clone();
+                    let _ = heal_handle.run_on_main_thread(move || {
+                        let st = h.state::<AppState>();
+                        if st.game_restore_gen.load(Ordering::Acquire) != restore_gen
+                            || st.game_hidden.load(Ordering::Acquire)
+                            || st.user_hidden.load(Ordering::Acquire)
+                        {
+                            return;
+                        }
                         let is_idle = st
                             .window_mode
                             .read()
                             .map(|m| m.as_str() == "idle")
                             .unwrap_or(false);
-                        if off_screen && is_idle {
-                            let _ = apply_capsule_window_geometry_opts(
-                                &handle,
-                                "idle",
-                                None,
-                                Some(false),
+                        let is_floating = st
+                            .config
+                            .read()
+                            .map(|c| c.ui.floating_mode)
+                            .unwrap_or(false);
+                        let is_dragging = st.drag_offset.lock().map(|g| g.is_some()).unwrap_or(false);
+                        if is_dragging {
+                            return;
+                        }
+                        if is_idle && !is_floating {
+                            let _ = apply_capsule_window_geometry_opts(&h, "idle", None, Some(false));
+                        } else if let Some(win) = h.get_webview_window("main") {
+                            if !win.is_visible().unwrap_or(true) {
+                                show_window_no_activate(&win);
+                            } else {
+                                set_webview_visible(&win, true);
+                            }
+                        }
+                        // 第 1 次自愈时再发一次非隐藏通知，兜底 D3D 设备重置期间前端刚恢复的首帧绘制
+                        if idx == 0 {
+                            let _ = h.emit(
+                                "capsule://game-hidden",
+                                game_detect::GameHideStatusPayload {
+                                    hidden: false,
+                                    game_name: None,
+                                },
                             );
                         }
-                    }
+                    });
                 }
-            }
+            });
         }
         // 在主线程恢复/隐藏 WebView2 可见性之后再通知前端，保证收到 hidden=false 时 rAF 立即能绘制首帧
-        if emit_change {
+        if emit_change || !hidden {
             let _ = handle.emit(
                 "capsule://game-hidden",
                 game_detect::GameHideStatusPayload {

@@ -548,6 +548,7 @@ export function createPetRigEngine({
     visible = Boolean(nextVisible);
     if (visible && layers.length > 0) {
       const now = performance.now();
+      lastFrameMs = now;
       lastActivityAt = now;
       lastKeyTapAt = now;
       ensureRunning();

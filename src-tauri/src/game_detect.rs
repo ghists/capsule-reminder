@@ -153,19 +153,27 @@ const NON_GAME_EXES: &[&str] = &[
     "sldworks.exe",
     "3dsmax.exe",
     "maya.exe",
-    // 游戏平台/对战平台启动器本体（普通浏览商店不隐藏；全屏大屏幕模式或启动游戏进程时才隐藏）
+    // 游戏平台/对战平台启动器、游戏大厅、语音与显卡面板（普通浏览/退回大厅不隐藏；仅真全屏时隐藏）
     "steam.exe",
     "steamwebhelper.exe",
     "epicgameslauncher.exe",
     "wegame.exe",
     "tgp_daemon.exe",
+    "tgp_browser.exe",
+    "rail.exe",
+    "rail_browser.exe",
     "5eclient.exe",
     "5earena.exe",
+    "5ebox.exe",
+    "5eplay.exe",
     "pwclient.exe",
     "perfectworldarena.exe",
     "faceit.exe",
     "riotclientservices.exe",
     "riotclientux.exe",
+    "riotclientuxrender.exe",
+    "leagueclient.exe",
+    "leagueclientux.exe",
     "battle.net.exe",
     "hyp.exe",
     "hoyoplay.exe",
@@ -174,6 +182,22 @@ const NON_GAME_EXES: &[&str] = &[
     "eadesktop.exe",
     "gog galaxy.exe",
     "xboxpcapp.exe",
+    "gamebar.exe",
+    "gamebarftserver.exe",
+    "kook.exe",
+    "oopz.exe",
+    "yy.exe",
+    "heybox.exe",
+    "uu.exe",
+    "leigod.exe",
+    "biubiu.exe",
+    "qiyou.exe",
+    "radeonsoftware.exe",
+    "amdrsserv.exe",
+    "nvcontainer.exe",
+    "nvidia app.exe",
+    "lghub.exe",
+    "clash-verge.exe",
 ];
 
 /// 热门 PC 游戏精准进程名表（覆盖 MOBA / FPS / 战术竞技 / 开放世界二游 / RPG / 独立 / 沙盒 / 音游）
@@ -191,6 +215,8 @@ const KNOWN_GAME_EXES: &[(&str, &str)] = &[
     ("narakabladepoint.exe", "永劫无间"),
     ("deltaforceclient-win64-shipping.exe", "三角洲行动"),
     ("df_client.exe", "三角洲行动"),
+    ("deltaforce.exe", "三角洲行动"),
+    ("uagame.exe", "暗区突围：无限"),
     ("crossfire.exe", "穿越火线"),
     ("crossfire_x64.exe", "穿越火线"),
     ("dnf.exe", "地下城与勇士"),
@@ -200,12 +226,17 @@ const KNOWN_GAME_EXES: &[(&str, &str)] = &[
     ("fortniteclient-win64-shipping.exe", "堡垒之夜"),
     ("cod.exe", "Call of Duty"),
     ("bf2042.exe", "Battlefield 2042"),
+    ("bf6.exe", "Battlefield"),
+    ("bf1.exe", "Battlefield 1"),
+    ("bfv.exe", "Battlefield V"),
     ("deadlock.exe", "Deadlock"),
     ("discovery.exe", "THE FINALS"),
     ("escapefromtarkov.exe", "逃离塔科夫"),
     ("worldoftanks.exe", "坦克世界"),
+    ("worldofwarships64.exe", "战舰世界"),
     ("aces.exe", "战争雷霆"),
     ("marvel-win64-shipping.exe", "漫威争锋"),
+    ("eternalreturn.exe", "永恒轮回"),
     // 开放世界 / 二游 / ARPG / 大型单机
     ("genshinimpact.exe", "原神"),
     ("yuanshen.exe", "原神"),
@@ -214,10 +245,18 @@ const KNOWN_GAME_EXES: &[(&str, &str)] = &[
     ("honkai3rd.exe", "崩坏3"),
     ("bh3.exe", "崩坏3"),
     ("client-win64-shipping.exe", "鸣潮"),
+    ("endfield.exe", "明日方舟：终末地"),
+    ("yysls.exe", "燕云十六声"),
+    ("wherewindsmeet.exe", "燕云十六声"),
     ("b1-win64-shipping.exe", "黑神话：悟空"),
     ("eldenring.exe", "艾尔登法环"),
+    ("nightreign.exe", "艾尔登法环：黑夜君临"),
     ("sekiro.exe", "只狼"),
+    ("armoredcore6.exe", "装甲核心 VI"),
     ("darksoulsiii.exe", "Dark Souls III"),
+    ("kingdomcome.exe", "天国：拯救"),
+    ("kingdomcome2.exe", "天国：拯救 2"),
+    ("kcd2.exe", "天国：拯救 2"),
     ("cyberpunk2077.exe", "赛博朋克 2077"),
     ("gta5.exe", "GTA V"),
     ("gta5_enhanced.exe", "GTA V"),
@@ -288,17 +327,21 @@ const KNOWN_GAME_EXES: &[(&str, &str)] = &[
 
 /// 游戏引擎专用窗口类名（用于反作弊拦截路径读取或非标准目录独立游戏的精准识别）
 const GAME_WINDOW_CLASSES: &[&str] = &[
-    "sdl_app",          // CS2 / Source 2 / Dota 2 / 大量 SDL 游戏
-    "valve001",         // Source 1 游戏（CS:GO / L4D2 / TF2）
-    "unrealwindow",     // Unreal Engine 4/5 游戏
-    "unitywndclass",    // Unity 游戏（原神/星铁/鸣潮/独立游戏）
-    "riotwindowclass",  // 英雄联盟
-    "respawn001",       // Apex Legends / Titanfall
-    "cryengine",        // CryEngine 游戏
-    "glfw30",           // Minecraft / OpenGL/Vulkan 独立游戏
-    "grcwindow",        // GTA V / RDR2 (RAGE Engine)
-    "launchunrealuws",  // Unreal Engine 3
-    "tankwindowclass",  // 守望先锋
+    "sdl_app",                    // CS2 / Source 2 / Dota 2 / 大量 SDL 游戏
+    "valve001",                   // Source 1 游戏（CS:GO / L4D2 / TF2）
+    "unrealwindow",               // Unreal Engine 4/5 游戏
+    "unitywndclass",              // Unity 游戏（原神/星铁/鸣潮/独立游戏）
+    "riotwindowclass",            // 英雄联盟
+    "respawn001",                 // Apex Legends / Titanfall
+    "cryengine",                  // CryEngine 游戏
+    "glfw30",                     // Minecraft / OpenGL/Vulkan 独立游戏
+    "grcwindow",                  // GTA V / RDR2 (RAGE Engine)
+    "launchunrealuws",            // Unreal Engine 3
+    "launchunrealuwindowsclient", // Unreal Engine 3/4 部分打包体
+    "tankwindowclass",            // 守望先锋
+    "direct3dwindowclass",        // 通用 Direct3D 全屏/游戏渲染窗
+    "frostbite",                  // EA 寒霜引擎游戏
+    "re_engine",                  // Capcom RE 引擎游戏
 ];
 
 /// 当反作弊极端限制导致路径与进程名都不可用时的热门游戏精确窗口标题兜底
@@ -454,7 +497,7 @@ pub fn classify_auto_hide_window(
     exe_path_or_name: &str,
     window_title: &str,
     window_class: &str,
-    is_fullscreen_notif: bool,
+    is_quns_busy: bool,
     is_true_fullscreen: bool,
     is_near_fullscreen: bool,
 ) -> Option<AutoHideTarget> {
@@ -462,7 +505,8 @@ pub fn classify_auto_hide_window(
         exe_path_or_name,
         window_title,
         window_class,
-        is_fullscreen_notif,
+        false,
+        is_quns_busy,
         is_true_fullscreen,
         is_near_fullscreen,
         None,
@@ -470,11 +514,14 @@ pub fn classify_auto_hide_window(
 }
 
 /// 支持用户自定义强制隐藏黑名单与永不隐藏白名单的自动隐藏分类器
+/// 区分 `is_d3d_fullscreen`（`QUNS_RUNNING_D3D_FULL_SCREEN`，Windows 独占 Direct3D 全屏明确信号）
+/// 与 `is_quns_busy`（`QUNS_BUSY`，易残留，需叠加 `is_true_fullscreen` 防止误伤普通窗口）
 pub fn classify_auto_hide_window_with_rules(
     exe_path_or_name: &str,
     window_title: &str,
     window_class: &str,
-    is_fullscreen_notif: bool,
+    is_d3d_fullscreen: bool,
+    is_quns_busy: bool,
     is_true_fullscreen: bool,
     is_near_fullscreen: bool,
     rules: Option<&CustomHideRules>,
@@ -579,11 +626,12 @@ pub fn classify_auto_hide_window_with_rules(
         }
     }
 
-    // 7) Windows 全屏通知态（D3D 全屏 / QUNS_BUSY）或未列出的全屏游戏/全屏播放器窗口
-    //    注意：QUNS_BUSY 常在退出游戏/副屏全屏后滞留，单凭通知态会把普通窗口误判为游戏而迟迟不恢复桌宠，
-    //    因此必须同时满足「窗口本身铺满显示器」才判定。
+    // 7) Windows 全屏通知态或未列出的全屏游戏/全屏播放器窗口：
+    //    - QUNS_RUNNING_D3D_FULL_SCREEN（is_d3d_fullscreen）是 Direct3D 独占全屏专用信号，
+    //      即便处于分辨率切换瞬间（如 4:3 拉伸）或反作弊拦截路径读取，也应立即识别为游戏；
+    //    - QUNS_BUSY（is_quns_busy）常在退出全屏后短暂滞留，必须叠加 is_true_fullscreen 才判定，绝不误伤普通窗口。
     if !is_helper {
-        if is_near_fullscreen || (is_fullscreen_notif && is_true_fullscreen) {
+        if is_d3d_fullscreen || is_near_fullscreen || (is_quns_busy && is_true_fullscreen) {
             return Some(AutoHideTarget::Game(clean_display_name(
                 exe_name,
                 window_title,
@@ -698,6 +746,7 @@ mod win_impl {
         CustomHideRules, RectBounds, SYSTEM_SHELL_EXES,
     };
     use std::collections::HashMap;
+    use std::time::{Duration, Instant};
     use windows_sys::Win32::Foundation::{
         BOOL, CloseHandle, HANDLE, HWND, INVALID_HANDLE_VALUE, LPARAM, RECT,
     };
@@ -718,9 +767,9 @@ mod win_impl {
         SHQueryUserNotificationState, QUNS_BUSY, QUNS_RUNNING_D3D_FULL_SCREEN,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowLongW, GetWindowRect,
-        GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed,
-        GWL_EXSTYLE, GWL_STYLE, WS_CAPTION, WS_EX_TOOLWINDOW, WS_THICKFRAME,
+        EnumWindows, FindWindowExW, GetClassNameW, GetForegroundWindow, GetWindowLongW,
+        GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+        IsZoomed, GWL_EXSTYLE, GWL_STYLE, WS_CAPTION, WS_EX_TOOLWINDOW, WS_THICKFRAME,
     };
 
     struct HandleGuard(HANDLE);
@@ -734,24 +783,46 @@ mod win_impl {
         }
     }
 
+    /// PID -> 进程路径/文件名短时 TTL 缓存：
+    /// 1. 绝不缓存空字符串（避免游戏启动瞬间或反作弊瞬时拒访导致整局无法识别）；
+    /// 2. 3 秒 TTL 过期自动刷新（杜绝 Windows PID 复用把新开的游戏错认成旧浏览器或把普通应用错认成已退出游戏）。
     #[derive(Default)]
     pub struct ForegroundProbeCache {
-        pid_to_exe: HashMap<u32, String>,
+        pid_to_exe: HashMap<u32, (String, Instant)>,
     }
 
     impl ForegroundProbeCache {
+        const ENTRY_TTL: Duration = Duration::from_secs(3);
+
         pub fn resolve_exe(&mut self, pid: u32) -> String {
+            self.resolve_exe_with(pid, Instant::now(), read_process_path_or_snapshot_name)
+        }
+
+        pub fn resolve_exe_with<F>(&mut self, pid: u32, now: Instant, resolver: F) -> String
+        where
+            F: FnOnce(u32) -> String,
+        {
             if pid == 0 {
                 return String::new();
             }
-            if let Some(cached) = self.pid_to_exe.get(&pid) {
-                return cached.clone();
+            if let Some((cached, cached_at)) = self.pid_to_exe.get(&pid) {
+                if now.saturating_duration_since(*cached_at) < Self::ENTRY_TTL {
+                    return cached.clone();
+                }
             }
             if self.pid_to_exe.len() >= 128 {
-                self.pid_to_exe.clear();
+                self.pid_to_exe
+                    .retain(|_, (_, ts)| now.saturating_duration_since(*ts) < Self::ENTRY_TTL);
+                if self.pid_to_exe.len() >= 128 {
+                    self.pid_to_exe.clear();
+                }
             }
-            let resolved = read_process_path_or_snapshot_name(pid);
-            self.pid_to_exe.insert(pid, resolved.clone());
+            let resolved = resolver(pid);
+            if !resolved.trim().is_empty() {
+                self.pid_to_exe.insert(pid, (resolved.clone(), now));
+            } else {
+                self.pid_to_exe.remove(&pid);
+            }
             resolved
         }
     }
@@ -977,10 +1048,25 @@ mod win_impl {
             && vis.top <= mr.top + 8
             && win_w * 100 >= mon_w * 96
             && win_h * 100 >= mon_h * 96
-            && !is_zoomed
             && !has_caption;
 
         (is_true_fs, is_true_fs || near_full)
+    }
+
+    /// 检查窗口是否为承载桌面图标层（SHELLDLL_DefView）的真实 Windows 桌面层（Win+D 显示桌面时该层会升至游戏/视频之上）
+    fn is_desktop_surface_hwnd(hwnd: HWND, cls: &str) -> bool {
+        if cls != "Progman" && cls != "WorkerW" {
+            return false;
+        }
+        const DEFVIEW_W: &[u16] = &[
+            b'S' as u16, b'H' as u16, b'E' as u16, b'L' as u16, b'L' as u16, b'D' as u16,
+            b'L' as u16, b'L' as u16, b'_' as u16, b'D' as u16, b'e' as u16, b'f' as u16,
+            b'V' as u16, b'i' as u16, b'e' as u16, b'w' as u16, 0,
+        ];
+        unsafe {
+            !FindWindowExW(hwnd, std::ptr::null_mut(), DEFVIEW_W.as_ptr(), std::ptr::null())
+                .is_null()
+        }
     }
 
     fn is_shell_or_own_hwnd(hwnd: HWND, cache: &mut ForegroundProbeCache, own_pid: u32) -> bool {
@@ -1012,7 +1098,8 @@ mod win_impl {
         hwnd: HWND,
         cache: &mut ForegroundProbeCache,
         own_pid: u32,
-        is_fullscreen_notif: bool,
+        is_d3d_fullscreen: bool,
+        is_quns_busy: bool,
         rules: &CustomHideRules,
     ) -> Option<AutoHideTarget> {
         if hwnd.is_null() {
@@ -1044,7 +1131,8 @@ mod win_impl {
             &exe,
             &title,
             &cls,
-            is_fullscreen_notif,
+            is_d3d_fullscreen,
+            is_quns_busy,
             is_true_fs,
             is_near_fs,
             Some(rules),
@@ -1057,7 +1145,7 @@ mod win_impl {
         found_hwnd: HWND,
     }
 
-    /// 查找指定显示器上处于 Z-order 最顶层的大面积可见窗口（保留置顶全屏视频/游戏窗口，过滤工具窗与幽灵窗）
+    /// 查找指定显示器上处于 Z-order 最顶层的大面积可见窗口（保留置顶全屏视频/游戏窗口，过滤工具窗与幽灵窗；遇到 Win+D 升起的真实桌面层立即终止防穿透）
     unsafe extern "system" fn find_top_covering_window_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
         if hwnd.is_null() {
             return 1;
@@ -1065,6 +1153,12 @@ mod win_impl {
         let ctx = &mut *(lparam as *mut MonitorTopScan);
         if IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 || is_window_cloaked(hwnd) {
             return 1;
+        }
+        let cls = read_class_name(hwnd);
+        // Win+D 显示桌面时，Windows 不会把无边框游戏/全屏视频设为最小化，而是把承载 SHELLDLL_DefView 的桌面层升至它们之上；
+        // 扫描到达真实桌面层即说明其下方窗口已被桌面遮住，必须立刻终止扫描以免桌宠无法恢复
+        if is_desktop_surface_hwnd(hwnd, &cls) {
+            return 0;
         }
         let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
         if (ex_style & WS_EX_TOOLWINDOW) != 0 {
@@ -1079,7 +1173,6 @@ mod win_impl {
         if hmon != ctx.target_mon {
             return 1;
         }
-        let cls = read_class_name(hwnd);
         if is_shell_desktop_class(&cls) {
             return 1;
         }
@@ -1101,7 +1194,6 @@ mod win_impl {
         let q_ok = unsafe { SHQueryUserNotificationState(&mut qstate) == 0 };
         let is_d3d_fs = q_ok && qstate == QUNS_RUNNING_D3D_FULL_SCREEN;
         let is_quns_busy = q_ok && qstate == QUNS_BUSY;
-        let is_fullscreen_notif = is_d3d_fs || is_quns_busy;
 
         let pet_mon = pet_hwnd
             .map(|raw| raw as HWND)
@@ -1137,7 +1229,8 @@ mod win_impl {
 
         // 1) 首要检测：当前前台激活窗口是否为 PC 游戏，或位于桌宠所在屏的全屏视频/全屏演示
         if !fg.is_null() && !fg_is_shell_or_own {
-            if let Some(target) = inspect_hwnd_target(fg, cache, own_pid, is_fullscreen_notif, rules)
+            if let Some(target) =
+                inspect_hwnd_target(fg, cache, own_pid, is_d3d_fs, is_quns_busy, rules)
             {
                 match target {
                     AutoHideTarget::Game(name) => return Some(name),
@@ -1154,7 +1247,8 @@ mod win_impl {
 
         // 2) 桌宠所在屏 Z-order 顶部覆盖扫描：
         //    - 多屏场景：用户在副屏聊天/工作，但桌宠屏仍被全屏视频或游戏铺满 -> 继续隐藏不穿帮；
-        //    - 单屏场景：全屏看视频期间短暂点任务栏调音量/出现系统浮层 -> 继续保持隐藏不闪烁。
+        //    - 单屏场景：全屏看视频期间短暂点任务栏调音量/出现系统浮层 -> 继续保持隐藏不闪烁；
+        //    - Win+D 场景：扫描撞到升起的 SHELLDLL_DefView 桌面层即停，确保切桌面立刻恢复桌宠。
         if let Some(target_mon) = pet_mon {
             if fg_mon != Some(target_mon) || fg_is_shell_or_own {
                 let mut scan = MonitorTopScan {
@@ -1170,7 +1264,7 @@ mod win_impl {
                 }
                 if !scan.found_hwnd.is_null() {
                     if let Some(target) =
-                        inspect_hwnd_target(scan.found_hwnd, cache, own_pid, false, rules)
+                        inspect_hwnd_target(scan.found_hwnd, cache, own_pid, false, false, rules)
                     {
                         return Some(target.into_name());
                     }
@@ -1640,6 +1734,7 @@ mod tests {
                 "全屏视频",
                 "Chrome_WidgetWin_1",
                 false,
+                false,
                 true,
                 true,
                 Some(&rules)
@@ -1652,6 +1747,7 @@ mod tests {
                 "Counter-Strike 2",
                 "SDL_app",
                 true,
+                false,
                 true,
                 true,
                 Some(&rules)
@@ -1664,6 +1760,7 @@ mod tests {
                 r"D:\Games\IndieNiche\indie_niche.exe",
                 "小众窗口化游戏",
                 "",
+                false,
                 false,
                 false,
                 false,
@@ -1753,6 +1850,90 @@ mod tests {
         assert_eq!(compute_hide_monitor_sleep_ms(true, 30 * 60 * 1000), 350);
         assert_eq!(compute_hide_monitor_sleep_ms(false, 1_000), 850);
         assert_eq!(compute_hide_monitor_sleep_ms(false, 6 * 60 * 1000), 1800);
+    }
+
+    #[test]
+    fn d3d_exclusive_fullscreen_hides_even_mid_resolution_switch_and_game_lobbies_never_stick() {
+        // 未知独占 Direct3D 全屏游戏（如 4:3 拉伸切换瞬间边界未对齐）凭借 QUNS_RUNNING_D3D_FULL_SCREEN 仍应立即隐藏
+        assert_eq!(
+            classify_auto_hide_window_with_rules(
+                r"D:\Games\UnlistedD3D\my_shooter.exe",
+                "My Shooter",
+                "CustomWnd",
+                true,
+                false,
+                false,
+                false,
+                None
+            ),
+            Some(AutoHideTarget::Game("My Shooter".to_string()))
+        );
+        // 退出英雄联盟对局回到 Riot Games 目录下的 LeagueClientUx.exe 大厅：绝不误判为游戏导致桌宠不恢复
+        assert_eq!(
+            classify_auto_hide_window_with_rules(
+                r"C:\Riot Games\League of Legends\LeagueClientUx.exe",
+                "League of Legends",
+                "RCLIENT",
+                false,
+                false,
+                false,
+                false,
+                None
+            ),
+            None
+        );
+        // 即使短暂残留 D3D 全屏状态，切回 Chrome 或 AMD Radeon 面板也不会误隐藏
+        assert_eq!(
+            classify_auto_hide_window_with_rules(
+                r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+                "Google Chrome",
+                "Chrome_WidgetWin_1",
+                true,
+                false,
+                false,
+                false,
+                None
+            ),
+            None
+        );
+        assert_eq!(
+            classify_auto_hide_window_with_rules(
+                r"C:\Program Files\AMD\CNext\CNext\RadeonSoftware.exe",
+                "AMD Software: Adrenalin Edition",
+                "",
+                true,
+                false,
+                false,
+                false,
+                None
+            ),
+            None
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn probe_cache_never_caches_empty_and_expires_after_ttl_against_pid_reuse() {
+        use std::time::Instant;
+        let mut cache = win_impl::ForegroundProbeCache::default();
+        let t0 = Instant::now();
+
+        // 首次解析失败返回空串不得被缓存，下一拍必须重新探测并拿到真实进程名
+        assert_eq!(cache.resolve_exe_with(4242, t0, |_| String::new()), "");
+        assert_eq!(
+            cache.resolve_exe_with(4242, t0 + Duration::from_millis(200), |_| "cs2.exe".to_string()),
+            "cs2.exe"
+        );
+        // TTL 内命中缓存
+        assert_eq!(
+            cache.resolve_exe_with(4242, t0 + Duration::from_secs(1), |_| "should_not_run.exe".to_string()),
+            "cs2.exe"
+        );
+        // 超过 3 秒 TTL 后，即使 Windows 将 PID 4242 复用于普通浏览器，也能立刻刷新避免永久隐藏
+        assert_eq!(
+            cache.resolve_exe_with(4242, t0 + Duration::from_secs(4), |_| "chrome.exe".to_string()),
+            "chrome.exe"
+        );
     }
 
     #[test]

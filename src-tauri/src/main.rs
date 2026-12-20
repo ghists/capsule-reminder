@@ -89,8 +89,10 @@ pub struct AppState {
     pub pet_auto_peek_saved_pos: Arc<Mutex<Option<(i32, i32)>>>,
     /// 当前是否因检测到前台运行 PC 游戏而处于自动隐藏态
     pub game_hidden: Arc<AtomicBool>,
-    /// 本次进入游戏隐藏态时是否实际隐藏了原本可见的主窗口（避免覆盖用户手动隐藏）
-    pub game_did_hide_window: Arc<AtomicBool>,
+    /// 用户是否显式手动隐藏了主窗口（仅由托盘「显示/隐藏胶囊」或关闭窗口到托盘置位，避免游戏恢复时误覆写手动隐藏，且彻底消除脆弱的 is_visible 竞态）
+    pub user_hidden: Arc<AtomicBool>,
+    /// 游戏自动恢复代次计数器（用于取消过期延时校准并确保分辨率/DWM 恢复稳定后重贴边）
+    pub game_restore_gen: Arc<AtomicU64>,
     /// 当前识别到的前台游戏显示名称（仅用于状态反馈）
     pub active_game_name: Arc<RwLock<Option<String>>>,
     /// 桌宠待机透明空白区像素级动态鼠标穿透态（仅在 pet+idle+!floating 下启用，防止大透明矩形挡住底层点击）
@@ -255,11 +257,11 @@ fn main() {
                         if is_ct {
                             let _ = apply_click_through(app, false);
                         }
+                        app.state::<AppState>()
+                            .user_hidden
+                            .store(false, Ordering::Release);
                         if let Some(win) = app.get_webview_window("main") {
-                            let _ = win.show();
-                            if is_floating {
-                                let _ = win.set_focus();
-                            }
+                            focus_window_reliably(&win);
                         }
                         if is_floating {
                             let _ = app.emit("capsule://force-expand", ());
@@ -361,7 +363,8 @@ fn main() {
                 pet_drag_peek_preview: Arc::new(Mutex::new("none".to_string())),
                 pet_auto_peek_saved_pos: Arc::new(Mutex::new(None)),
                 game_hidden: Arc::new(AtomicBool::new(false)),
-                game_did_hide_window: Arc::new(AtomicBool::new(false)),
+                user_hidden: Arc::new(AtomicBool::new(false)),
+                game_restore_gen: Arc::new(AtomicU64::new(0)),
                 active_game_name: Arc::new(RwLock::new(None)),
                 pet_passthrough: Arc::new(AtomicBool::new(false)),
             });
@@ -455,6 +458,11 @@ fn main() {
             WindowEvent::CloseRequested { api, .. } => {
                 if window.label() == "main" {
                     api.prevent_close();
+                    window
+                        .app_handle()
+                        .state::<AppState>()
+                        .user_hidden
+                        .store(true, Ordering::Release);
                     let _ = window.hide();
                 } else if window.label() == "pet-menu" {
                     api.prevent_close();

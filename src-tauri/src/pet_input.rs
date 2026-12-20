@@ -329,7 +329,7 @@ pub fn spawn_pet_input_monitor(app: AppHandle) {
         use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
         use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
         use windows_sys::Win32::UI::WindowsAndMessaging::{
-            GetCursorPos, GetForegroundWindow, GetWindowRect,
+            GetCursorPos, GetWindowRect, IsWindowVisible,
         };
 
         let mut prev_keys = vec![false; KEY_SLOT_TABLE.len()];
@@ -407,10 +407,6 @@ pub fn spawn_pet_input_monitor(app: AppHandle) {
                                 .and_then(|w| w.hwnd().ok())
                                 .map(|h| {
                                     let main_hwnd = h.0 as HWND;
-                                    let fg = unsafe { GetForegroundWindow() };
-                                    if fg == main_hwnd {
-                                        return false;
-                                    }
                                     let mut pt = POINT { x: 0, y: 0 };
                                     let mut wr = RECT {
                                         left: 0,
@@ -419,7 +415,8 @@ pub fn spawn_pet_input_monitor(app: AppHandle) {
                                         bottom: 0,
                                     };
                                     if unsafe {
-                                        GetCursorPos(&mut pt) != 0
+                                        IsWindowVisible(main_hwnd) != 0
+                                            && GetCursorPos(&mut pt) != 0
                                             && GetWindowRect(main_hwnd, &mut wr) != 0
                                     } {
                                         pt.x < wr.left

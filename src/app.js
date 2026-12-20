@@ -291,11 +291,11 @@ function syncWindowHeight() {
     }
     const h = measurePanelHeight(currentState === "countdown" ? 220 : 260);
     try {
-      const focusOpt = isFloatingMode() ? false : null;
+      // 仅调整窗口高度，严禁在异步刷新任务/倒计时期间反复抢回焦点导致点外部无法一次收回
       await invoke("set_capsule_window_state", {
         mode: currentState,
         height: h,
-        focus: focusOpt,
+        focus: false,
       });
     } catch (err) {
       console.error("调整窗口尺寸失败", err);
@@ -1953,6 +1953,7 @@ async function init() {
     enterState(isCountdownMode() ? "countdown" : "expand", { focusInput: !isClickThrough() });
   });
   await listen("capsule://outside-click", () => {
+    const activeTag = document.activeElement?.tagName;
     if (
       !isFloatingMode() &&
       !isDragging &&
@@ -1961,6 +1962,8 @@ async function init() {
       currentSubview !== "preview" &&
       currentSubview !== "edit" &&
       currentSubview !== "clarify" &&
+      activeTag !== "SELECT" &&
+      !(currentSubview === "settings" && settingsFormEl.contains(document.activeElement)) &&
       Date.now() >= suppressBlurUntil &&
       Date.now() - expandOpenedAt > 400
     ) {
@@ -2039,7 +2042,11 @@ async function init() {
     skinMediaCtrl?.setPetPeekPreview?.(String(event.payload || "none")),
   );
   await listen("capsule://game-hidden", (event) => {
-    skinMediaCtrl?.setGameHidden?.(Boolean(event.payload?.hidden));
+    const hidden = Boolean(event.payload?.hidden);
+    if (!hidden && currentState === "idle") {
+      delete capsuleEl.dataset.petResizing;
+    }
+    skinMediaCtrl?.setGameHidden?.(hidden);
   });
   await listen("capsule://pet-power-pause", (event) => {
     skinMediaCtrl?.setPowerPaused?.(Boolean(event.payload?.paused));

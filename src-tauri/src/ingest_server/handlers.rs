@@ -477,6 +477,9 @@ pub(super) async fn handle_wake(State(backend): State<IngestBackend>, headers: H
     }
 
     if let Some(ref app) = backend.app {
+        app.state::<crate::AppState>()
+            .user_hidden
+            .store(false, std::sync::atomic::Ordering::Release);
         let _ = crate::apply_capsule_window_geometry_opts(app, "expand", None, Some(true));
         let _ = app.emit("capsule://force-expand", ());
     }
