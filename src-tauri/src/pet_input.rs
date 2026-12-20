@@ -328,7 +328,9 @@ pub fn spawn_pet_input_monitor(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
         use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
-        use windows_sys::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetWindowRect};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GetCursorPos, GetForegroundWindow, GetWindowRect,
+        };
 
         let mut prev_keys = vec![false; KEY_SLOT_TABLE.len()];
         let mut prev_generic_mods = [false; GENERIC_MOD_FALLBACKS.len()];
@@ -342,27 +344,32 @@ pub fn spawn_pet_input_monitor(app: AppHandle) {
         let mut last_active_at = Instant::now();
         let mut power_paused = false;
         let mut power_check_tick: u32 = 0;
+        let mut expand_watch_armed = false;
+        let mut expand_prev_lr = (false, false);
 
         loop {
-            let active = {
+            let (active, expand_unpinned) = {
                 let state = app.state::<AppState>();
                 let is_pet = state
                     .active_skin_layout
                     .read()
                     .map(|l| l.is_pet_mode())
                     .unwrap_or(false);
-                let is_idle = state
+                let mode = state
                     .window_mode
                     .read()
-                    .map(|m| m.as_str() == "idle")
-                    .unwrap_or(false);
+                    .map(|m| m.clone())
+                    .unwrap_or_else(|_| "idle".to_string());
                 let is_floating = state
                     .config
                     .read()
                     .map(|c| c.ui.floating_mode)
                     .unwrap_or(false);
                 let is_game_hidden = state.game_hidden.load(std::sync::atomic::Ordering::Acquire);
-                is_pet && is_idle && !is_floating && !is_game_hidden
+                (
+                    is_pet && mode == "idle" && !is_floating && !is_game_hidden,
+                    mode == "expand" && !is_floating,
+                )
             };
 
             if !active {
@@ -381,9 +388,62 @@ pub fn spawn_pet_input_monitor(app: AppHandle) {
                 last_win_rect = None;
                 last_in_win = false;
                 cached_mon = None;
-                tokio::time::sleep(Duration::from_millis(450)).await;
+
+                // 展开态兜底：若窗口未能拿到系统前台焦点（如被高权限窗口或托盘浮层拦截），
+                // 一旦检测到用户在主窗口外部产生新的鼠标点击，立刻通知前端自动收回，绝不卡死在桌面
+                if expand_unpinned {
+                    let l_down = (unsafe { GetAsyncKeyState(0x01) as u16 } & 0x8000) != 0;
+                    let r_down = (unsafe { GetAsyncKeyState(0x02) as u16 } & 0x8000) != 0;
+                    if !expand_watch_armed {
+                        expand_watch_armed = true;
+                        expand_prev_lr = (l_down, r_down);
+                    } else {
+                        let new_click =
+                            (l_down && !expand_prev_lr.0) || (r_down && !expand_prev_lr.1);
+                        expand_prev_lr = (l_down, r_down);
+                        if new_click {
+                            let should_emit_outside = app
+                                .get_webview_window("main")
+                                .and_then(|w| w.hwnd().ok())
+                                .map(|h| {
+                                    let main_hwnd = h.0 as HWND;
+                                    let fg = unsafe { GetForegroundWindow() };
+                                    if fg == main_hwnd {
+                                        return false;
+                                    }
+                                    let mut pt = POINT { x: 0, y: 0 };
+                                    let mut wr = RECT {
+                                        left: 0,
+                                        top: 0,
+                                        right: 0,
+                                        bottom: 0,
+                                    };
+                                    if unsafe {
+                                        GetCursorPos(&mut pt) != 0
+                                            && GetWindowRect(main_hwnd, &mut wr) != 0
+                                    } {
+                                        pt.x < wr.left
+                                            || pt.x >= wr.right
+                                            || pt.y < wr.top
+                                            || pt.y >= wr.bottom
+                                    } else {
+                                        false
+                                    }
+                                })
+                                .unwrap_or(false);
+                            if should_emit_outside {
+                                let _ = app.emit("capsule://outside-click", ());
+                            }
+                        }
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                } else {
+                    expand_watch_armed = false;
+                    tokio::time::sleep(Duration::from_millis(450)).await;
+                }
                 continue;
             }
+            expand_watch_armed = false;
 
             // 锁屏 / 熄屏或超长无输入感知：暂停骨骼 Canvas 重绘并把轮询降频至 1000ms
             power_check_tick = power_check_tick.wrapping_add(1);

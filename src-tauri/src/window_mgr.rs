@@ -163,13 +163,28 @@ fn set_window_no_activate(window: &WebviewWindow, enable: bool) {
 fn set_window_no_activate(_window: &WebviewWindow, _enable: bool) {}
 
 #[cfg(windows)]
+pub(crate) fn set_webview_visible(window: &WebviewWindow, visible: bool) {
+    let _ = window.with_webview(move |wv| unsafe {
+        let _ = wv.controller().SetIsVisible(visible);
+    });
+}
+
+#[cfg(not(windows))]
+pub(crate) fn set_webview_visible(_window: &WebviewWindow, _visible: bool) {}
+
+#[cfg(windows)]
 pub(crate) fn show_window_no_activate(window: &WebviewWindow) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
+        SetWindowPos, ShowWindow, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        SWP_SHOWWINDOW, SW_SHOWNOACTIVATE,
     };
+    // 必须同步恢复 WebView2 控制器可见性：win.hide() 会把 ICoreWebView2Controller::IsVisible 设为 FALSE，
+    // 仅调用 Win32 SetWindowPos(SWP_SHOWWINDOW) 会让外层窗口可见但网页完全透明空白、rAF 冻结
+    set_webview_visible(window, true);
     if let Ok(hwnd) = window.hwnd() {
         unsafe {
             let hwnd_sys = hwnd.0 as windows_sys::Win32::Foundation::HWND;
+            ShowWindow(hwnd_sys, SW_SHOWNOACTIVATE);
             SetWindowPos(
                 hwnd_sys,
                 HWND_TOPMOST,
@@ -190,6 +205,61 @@ pub(crate) fn show_window_no_activate(window: &WebviewWindow) {
 pub(crate) fn show_window_no_activate(window: &WebviewWindow) {
     let _ = window.show();
     let _ = window.set_always_on_top(true);
+}
+
+/// 可靠显示并获取前台焦点（突破从任务栏/托盘浮层点出时 Explorer 前台焦点锁，杜绝展开面板拿不到焦点而卡死不收回）
+#[cfg(windows)]
+pub(crate) fn focus_window_reliably(window: &WebviewWindow) {
+    use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, SetForegroundWindow,
+        SetWindowPos, HWND_TOPMOST, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW,
+    };
+    set_webview_visible(window, true);
+    let _ = window.show();
+    let _ = window.set_always_on_top(true);
+    if let Ok(hwnd) = window.hwnd() {
+        unsafe {
+            let hwnd_sys = hwnd.0 as windows_sys::Win32::Foundation::HWND;
+            SetWindowPos(
+                hwnd_sys,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+            );
+            if SetForegroundWindow(hwnd_sys) == 0 || GetForegroundWindow() != hwnd_sys {
+                let fg = GetForegroundWindow();
+                let fg_tid = if !fg.is_null() {
+                    GetWindowThreadProcessId(fg, std::ptr::null_mut())
+                } else {
+                    0
+                };
+                let cur_tid = GetCurrentThreadId();
+                if fg_tid != 0 && fg_tid != cur_tid {
+                    let attached = AttachThreadInput(cur_tid, fg_tid, 1) != 0;
+                    let _ = BringWindowToTop(hwnd_sys);
+                    let _ = SetForegroundWindow(hwnd_sys);
+                    if attached {
+                        let _ = AttachThreadInput(cur_tid, fg_tid, 0);
+                    }
+                } else {
+                    let _ = BringWindowToTop(hwnd_sys);
+                    let _ = SetForegroundWindow(hwnd_sys);
+                }
+            }
+        }
+    }
+    let _ = window.set_focus();
+}
+
+#[cfg(not(windows))]
+pub(crate) fn focus_window_reliably(window: &WebviewWindow) {
+    let _ = window.show();
+    let _ = window.set_always_on_top(true);
+    let _ = window.set_focus();
 }
 
 /// 根据状态与模式动态调整胶囊窗口尺寸、位置与焦点策略
@@ -446,9 +516,7 @@ pub fn apply_capsule_window_geometry_opts(
         set_window_no_activate(&window, false);
         if focus_override == Some(true) && !ui_cfg.click_through {
             let _ = window.set_ignore_cursor_events(false);
-            let _ = window.show();
-            let _ = window.set_always_on_top(true);
-            let _ = window.set_focus();
+            focus_window_reliably(&window);
         } else {
             let _ = window.set_ignore_cursor_events(ui_cfg.click_through);
             if !is_game_hidden {
@@ -462,9 +530,7 @@ pub fn apply_capsule_window_geometry_opts(
             "expand" | "countdown" => {
                 set_window_no_activate(&window, false);
                 if focus_override != Some(false) {
-                    let _ = window.show();
-                    let _ = window.set_always_on_top(true);
-                    let _ = window.set_focus();
+                    focus_window_reliably(&window);
                 } else if !is_game_hidden {
                     show_window_no_activate(&window);
                 }
@@ -475,10 +541,7 @@ pub fn apply_capsule_window_geometry_opts(
                     state.game_did_hide_window.store(true, Ordering::Release);
                     let _ = window.hide();
                 } else {
-                    if !window.is_visible().unwrap_or(true) {
-                        show_window_no_activate(&window);
-                    }
-                    let _ = window.set_always_on_top(true);
+                    show_window_no_activate(&window);
                 }
             }
         }
@@ -1168,6 +1231,8 @@ pub fn apply_game_auto_hide(app: &AppHandle, hidden: bool, game_name: Option<Str
     }
 
     let handle = app.clone();
+    let emit_change = prev_hidden != hidden;
+    let payload_name = game_name.clone();
     let _ = app.run_on_main_thread(move || {
         let st = handle.state::<AppState>();
         if hidden {
@@ -1225,14 +1290,17 @@ pub fn apply_game_auto_hide(app: &AppHandle, hidden: bool, game_name: Option<Str
                 }
             }
         }
+        // 在主线程恢复/隐藏 WebView2 可见性之后再通知前端，保证收到 hidden=false 时 rAF 立即能绘制首帧
+        if emit_change {
+            let _ = handle.emit(
+                "capsule://game-hidden",
+                game_detect::GameHideStatusPayload {
+                    hidden,
+                    game_name: payload_name,
+                },
+            );
+        }
     });
-
-    if prev_hidden != hidden {
-        let _ = app.emit(
-            "capsule://game-hidden",
-            game_detect::GameHideStatusPayload { hidden, game_name },
-        );
-    }
 }
 
 /// 桌宠待机态透明空白区像素级动态鼠标穿透控制（严格受限于 pet + idle + 非悬浮 + 非拖拽，杜绝异步竞态误穿透面板）

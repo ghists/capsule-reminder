@@ -305,7 +305,9 @@ function syncWindowHeight() {
 
 function shouldKeepExpandedOnLeave() {
   if (isFloatingMode() || isDragging || isBusy) return true;
-  if (!expandOpenedByHover) return true;
+  // 显式点击展开且窗口确实持有系统焦点时，鼠标移出不误收（点外部会可靠触发 blur 收回）；
+  // 若窗口已失焦（如被高权限窗口阻挡聚焦或宽限期已过），移出时允许自动收回避免卡住桌面
+  if (!expandOpenedByHover && document.hasFocus()) return true;
   if (Date.now() < suppressBlurUntil || nlInputEl.value.trim().length > 0) return true;
   if (currentSubview === "preview" || currentSubview === "edit" || currentSubview === "clarify") {
     return true;
@@ -500,8 +502,8 @@ async function enterState(nextState, options = {}) {
     expandOpenedAt = Date.now();
     expandOpenedByHover = Boolean(options.fromHover);
     if (!options.fromHover && !isFloatingMode()) {
-      // 显式点击展开（桌宠/感叹号/预告气泡/展开处理）给予焦点稳定保护期，杜绝窗口缩放定位瞬间被误收起
-      suppressBlurUntil = Math.max(suppressBlurUntil, Date.now() + 900);
+      // 显式点击展开给予短暂焦点稳定保护期（覆盖窗口缩放定位瞬间，又不吞掉用户随后的外部点击）
+      suppressBlurUntil = Math.max(suppressBlurUntil, Date.now() + 450);
     }
     if (wasIdle && !isFloatingMode()) capsuleEl.dataset.phase = "hidden";
     await Promise.all([refreshTasks(), missedDigestCtrl?.refresh?.()]);
@@ -1947,15 +1949,30 @@ async function init() {
     }
   });
   await listen("capsule://force-expand", () => {
-    suppressBlurUntil = Date.now() + 1500;
+    suppressBlurUntil = Date.now() + 450;
     enterState(isCountdownMode() ? "countdown" : "expand", { focusInput: !isClickThrough() });
   });
+  await listen("capsule://outside-click", () => {
+    if (
+      !isFloatingMode() &&
+      !isDragging &&
+      currentState === "expand" &&
+      currentSubview !== "welcome" &&
+      currentSubview !== "preview" &&
+      currentSubview !== "edit" &&
+      currentSubview !== "clarify" &&
+      Date.now() >= suppressBlurUntil &&
+      Date.now() - expandOpenedAt > 400
+    ) {
+      enterState("idle");
+    }
+  });
   await listen("capsule://open-tasks", () => {
-    suppressBlurUntil = Date.now() + 1500;
+    suppressBlurUntil = Date.now() + 450;
     enterState("expand", { subview: "upcoming", focusInput: !isClickThrough() });
   });
   await listen("capsule://open-countdown", () => {
-    suppressBlurUntil = Date.now() + 1500;
+    suppressBlurUntil = Date.now() + 450;
     enterState("countdown", { focusInput: false });
   });
   await listen("capsule://countdown-updated", (event) => {

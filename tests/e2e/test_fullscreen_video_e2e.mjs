@@ -218,7 +218,26 @@ $timer.Start()
     );
     // 关闭窗口由 150ms 定时器轮询信号文件触发，扣除该延迟后仍应在 1.6s 内恢复
     assert(restoreMs <= 1600, `退出全屏后恢复过慢: ${restoreMs}ms`);
-    console.log("[PASS] 真机 Win32 全屏视频自动隐藏与普通最大化 0 误伤 E2E 全部通过！");
+
+    // 关键真机渲染校验：确认 WebView2 控制器已真正恢复 IsVisible(true)（document.visibilityState === "visible" 且 rAF 恢复绘制），杜绝“窗口句柄可见但页面全透明空白”假恢复
+    await sleep(220);
+    const webviewRender = await cdp.eval(`(async () => {
+      const winVis = await window.__TAURI__.window.getCurrentWindow().isVisible();
+      const docVis = document.visibilityState;
+      const rafFired = await new Promise((resolve) => {
+        let done = false;
+        const timer = setTimeout(() => { if (!done) { done = true; resolve(false); } }, 650);
+        requestAnimationFrame(() => {
+          if (!done) { done = true; clearTimeout(timer); resolve(true); }
+        });
+      });
+      return { winVis, docVis, rafFired };
+    })()`);
+    console.log("[STEP 4] WebView2 渲染恢复实测:", JSON.stringify(webviewRender));
+    assert.equal(webviewRender?.winVis, true, `恢复后窗口应可见: ${JSON.stringify(webviewRender)}`);
+    assert.equal(webviewRender?.docVis, "visible", `恢复后 WebView2 页面 visibilityState 应为 visible（防止 SetIsVisible(false) 残留导致透明空白）: ${JSON.stringify(webviewRender)}`);
+    assert.equal(webviewRender?.rafFired, true, `恢复后 rAF 应立即恢复绘制: ${JSON.stringify(webviewRender)}`);
+    console.log("[PASS] 真机 Win32 全屏视频自动隐藏、WebView2 真实恢复与普通最大化 0 误伤 E2E 全部通过！");
   } finally {
     cdp?.close();
     try {

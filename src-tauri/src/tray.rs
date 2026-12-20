@@ -400,19 +400,38 @@ pub(crate) fn setup_tray(app: &AppHandle) -> Result<(), String> {
             } = event
             {
                 let app = tray.app_handle();
-                let is_ct = app
-                    .state::<AppState>()
-                    .config
-                    .read()
-                    .map(|c| c.ui.click_through)
-                    .unwrap_or(false);
+                let (is_ct, is_floating, cur_mode, is_game_hidden) = {
+                    let st = app.state::<AppState>();
+                    let (ct, fl) = st
+                        .config
+                        .read()
+                        .map(|c| (c.ui.click_through, c.ui.floating_mode))
+                        .unwrap_or((false, false));
+                    let mode = st
+                        .window_mode
+                        .read()
+                        .map(|m| m.clone())
+                        .unwrap_or_else(|_| "idle".to_string());
+                    let gh = st.game_hidden.load(std::sync::atomic::Ordering::Acquire);
+                    (ct, fl, mode, gh)
+                };
                 if is_ct {
                     let _ = apply_click_through(app, false);
                 }
                 if let Some(win) = app.get_webview_window("main") {
-                    let _ = win.show();
+                    let already_expanded = win.is_visible().unwrap_or(false)
+                        && !is_game_hidden
+                        && !is_floating
+                        && matches!(cur_mode.as_str(), "expand" | "countdown");
+                    if already_expanded {
+                        let _ = app.emit("capsule://toggle-expand", ());
+                    } else {
+                        crate::focus_window_reliably(&win);
+                        let _ = app.emit("capsule://force-expand", ());
+                    }
+                } else {
+                    let _ = app.emit("capsule://force-expand", ());
                 }
-                let _ = app.emit("capsule://force-expand", ());
             }
         })
         .build(app)
