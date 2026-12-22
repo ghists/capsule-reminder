@@ -463,7 +463,11 @@ fn main() {
                         .state::<AppState>()
                         .user_hidden
                         .store(true, Ordering::Release);
-                    let _ = window.hide();
+                    if let Some(win) = window.app_handle().get_webview_window("main") {
+                        hide_window_silently(&win);
+                    } else {
+                        let _ = window.hide();
+                    }
                 } else if window.label() == "pet-menu" {
                     api.prevent_close();
                     hide_pet_context_menu(window.app_handle());

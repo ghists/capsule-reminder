@@ -200,6 +200,56 @@ pub(crate) fn set_webview_visible(window: &WebviewWindow, visible: bool) {
 #[cfg(not(windows))]
 pub(crate) fn set_webview_visible(_window: &WebviewWindow, _visible: bool) {}
 
+/// 直接通过 Win32 GWL_EXSTYLE 切换鼠标穿透（WS_EX_TRANSPARENT | WS_EX_LAYERED），
+/// 彻底绕开 tao::WindowState::apply_diff 附带的 ShowWindow(SW_HIDE/SW_SHOW) 与 SWP_FRAMECHANGED 副作用，
+/// 保证悬停/移开桌宠绝不会误隐窗口，也不会在游戏隐藏期间把窗口意外弹出
+#[cfg(windows)]
+pub(crate) fn set_window_click_through(window: &WebviewWindow, enabled: bool) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongPtrW, SetWindowLongPtrW, GWL_EXSTYLE, WS_EX_LAYERED, WS_EX_TRANSPARENT,
+    };
+    let mask = (WS_EX_TRANSPARENT | WS_EX_LAYERED) as isize;
+    if let Ok(hwnd) = window.hwnd() {
+        unsafe {
+            let hwnd_sys = hwnd.0 as windows_sys::Win32::Foundation::HWND;
+            let ex_style = GetWindowLongPtrW(hwnd_sys, GWL_EXSTYLE);
+            let next_style = if enabled {
+                ex_style | mask
+            } else {
+                ex_style & !mask
+            };
+            if next_style != ex_style {
+                SetWindowLongPtrW(hwnd_sys, GWL_EXSTYLE, next_style);
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub(crate) fn set_window_click_through(window: &WebviewWindow, enabled: bool) {
+    let _ = window.set_ignore_cursor_events(enabled);
+}
+
+/// 隐藏主窗口并暂停 WebView2 渲染，同时保持 tao 内部 WindowFlags::VISIBLE 不失步：
+/// 避免先 win.hide() 再 SW_SHOWNOACTIVATE 恢复后，任何 tao 窗口状态修改触发 apply_diff 误执行 ShowWindow(SW_HIDE)
+#[cfg(windows)]
+pub(crate) fn hide_window_silently(window: &WebviewWindow) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
+    set_webview_visible(window, false);
+    if let Ok(hwnd) = window.hwnd() {
+        unsafe {
+            ShowWindow(hwnd.0 as windows_sys::Win32::Foundation::HWND, SW_HIDE);
+        }
+    } else {
+        let _ = window.hide();
+    }
+}
+
+#[cfg(not(windows))]
+pub(crate) fn hide_window_silently(window: &WebviewWindow) {
+    let _ = window.hide();
+}
+
 #[cfg(windows)]
 pub(crate) fn show_window_no_activate(window: &WebviewWindow) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -535,7 +585,7 @@ pub fn apply_capsule_window_geometry_opts(
         // 到期弹窗/建议/轻提示即便处于悬浮穿透模式也必须临时可点击，且禁止抢占前台焦点；
         // 打游戏自动隐藏期间禁止被动轻建议/Toast/执行气泡弹窗打断游戏，仅放行紧急 alert 提醒
         state.pet_passthrough.store(false, Ordering::Release);
-        let _ = window.set_ignore_cursor_events(false);
+        set_window_click_through(&window, false);
         set_window_no_activate(&window, true);
         if !is_game_hidden || effective_mode == "alert" {
             show_window_no_activate(&window);
@@ -544,17 +594,17 @@ pub fn apply_capsule_window_geometry_opts(
         state.pet_passthrough.store(false, Ordering::Release);
         set_window_no_activate(&window, false);
         if focus_override == Some(true) && !ui_cfg.click_through {
-            let _ = window.set_ignore_cursor_events(false);
+            set_window_click_through(&window, false);
             focus_window_reliably(&window);
         } else {
-            let _ = window.set_ignore_cursor_events(ui_cfg.click_through);
+            set_window_click_through(&window, ui_cfg.click_through);
             if !is_game_hidden {
                 show_window_no_activate(&window);
             }
         }
     } else {
         state.pet_passthrough.store(false, Ordering::Release);
-        let _ = window.set_ignore_cursor_events(false);
+        set_window_click_through(&window, false);
         match effective_mode {
             "expand" | "countdown" => {
                 set_window_no_activate(&window, false);
@@ -567,8 +617,7 @@ pub fn apply_capsule_window_geometry_opts(
             _ => {
                 set_window_no_activate(&window, false);
                 if is_game_hidden {
-                    set_webview_visible(&window, false);
-                    let _ = window.hide();
+                    hide_window_silently(&window);
                 } else if !state.user_hidden.load(Ordering::Acquire) {
                     show_window_no_activate(&window);
                 }
@@ -739,7 +788,7 @@ pub fn begin_capsule_drag(app: &AppHandle) -> Result<(), String> {
         .ok_or_else(|| "未找到主胶囊窗口".to_string())?;
     let state = app.state::<AppState>();
     state.pet_passthrough.store(false, Ordering::Release);
-    let _ = window.set_ignore_cursor_events(false);
+    set_window_click_through(&window, false);
     state.drag_seq.fetch_add(1, Ordering::SeqCst);
     if let Ok(mut g) = state.pet_drag_peek_preview.lock() {
         *g = "none".to_string();
@@ -1172,8 +1221,7 @@ pub fn apply_click_through(app: &AppHandle, enabled: bool) -> Result<Config, Str
     }
 
     if let Some(win) = app.get_webview_window("main") {
-        win.set_ignore_cursor_events(enabled)
-            .map_err(|e| format!("设置鼠标穿透失败: {e}"))?;
+        set_window_click_through(&win, enabled);
     }
 
     let updated_cfg = {
@@ -1269,15 +1317,7 @@ pub fn apply_game_auto_hide(app: &AppHandle, hidden: bool, game_name: Option<Str
         if hidden {
             hide_pet_context_menu(&handle);
             if let Some(win) = handle.get_webview_window("main") {
-                set_webview_visible(&win, false);
-                #[cfg(windows)]
-                if let Ok(hwnd) = win.hwnd() {
-                    use windows_sys::Win32::UI::WindowsAndMessaging::{ShowWindow, SW_HIDE};
-                    unsafe {
-                        ShowWindow(hwnd.0 as windows_sys::Win32::Foundation::HWND, SW_HIDE);
-                    }
-                }
-                let _ = win.hide();
+                hide_window_silently(&win);
             }
         } else if !st.user_hidden.load(Ordering::Acquire) {
             if let Some(win) = handle.get_webview_window("main") {
@@ -1299,7 +1339,6 @@ pub fn apply_game_auto_hide(app: &AppHandle, hidden: bool, game_name: Option<Str
                     let _ = apply_capsule_window_geometry_opts(&handle, "idle", None, Some(false));
                 }
                 show_window_no_activate(&win);
-                let _ = win.set_always_on_top(true);
             }
 
             // 延时自愈：独占全屏游戏切回桌面时分辨率/DPI 与 DWM 合成恢复常耗时 300~1200ms，
@@ -1394,7 +1433,9 @@ pub fn set_pet_passthrough(app: &AppHandle, enabled: bool) -> Result<bool, Strin
             .lock()
             .map(|g| g.is_some())
             .unwrap_or(false);
-        is_pet && is_idle && !is_floating && !is_dragging
+        let is_hidden = state.game_hidden.load(Ordering::Acquire)
+            || state.user_hidden.load(Ordering::Acquire);
+        is_pet && is_idle && !is_floating && !is_dragging && !is_hidden
     };
 
     if !allow {
@@ -1405,7 +1446,7 @@ pub fn set_pet_passthrough(app: &AppHandle, enabled: bool) -> Result<bool, Strin
                 .map(|c| c.ui.floating_mode && c.ui.click_through)
                 .unwrap_or(false);
             if !is_floating_ct {
-                let _ = window.set_ignore_cursor_events(false);
+                set_window_click_through(&window, false);
             }
         }
         return Ok(false);
@@ -1413,9 +1454,7 @@ pub fn set_pet_passthrough(app: &AppHandle, enabled: bool) -> Result<bool, Strin
 
     let prev = state.pet_passthrough.swap(enabled, Ordering::AcqRel);
     if prev != enabled {
-        window
-            .set_ignore_cursor_events(enabled)
-            .map_err(|e| format!("设置桌宠透明穿透失败: {e}"))?;
+        set_window_click_through(&window, enabled);
     }
     drop(mode_guard);
     Ok(enabled)

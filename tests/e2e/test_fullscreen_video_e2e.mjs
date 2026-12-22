@@ -109,13 +109,41 @@ async function main() {
   const signalFile = path.join(dataDir, "win_mode.txt");
   fs.writeFileSync(signalFile, "maximized", "utf8");
 
-  // 预先跳过首次欢迎引导
+  // 在隔离测试目录内置一个最小桌宠皮肤，以便真机测试覆盖 pet_passthrough（悬停移开穿透切换）链路
+  const testPetDir = path.join(dataDir, "skins", "test-pet");
+  fs.mkdirSync(testPetDir, { recursive: true });
+  const tinyPng = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+    "base64",
+  );
+  fs.writeFileSync(path.join(testPetDir, "pet_idle.png"), tinyPng);
+  fs.writeFileSync(path.join(testPetDir, "theme.css"), ":root {}", "utf8");
+  fs.writeFileSync(
+    path.join(testPetDir, "manifest.json"),
+    JSON.stringify({
+      id: "test-pet",
+      name: "Test Pet",
+      layout: {
+        idle_mode: "pet",
+        idle_width: 120,
+        idle_height: 120,
+        pet_trigger: "click",
+      },
+      assets: {
+        pet_idle: "pet_idle.png",
+      },
+    }),
+    "utf8",
+  );
+
+  // 预先跳过首次欢迎引导并启用测试桌宠皮肤
   fs.writeFileSync(
     path.join(dataDir, "config.json"),
     JSON.stringify({
       ui: {
         onboarding_completed: true,
         hide_in_game: true,
+        active_skin: "test-pet",
       },
     }),
     "utf8",
@@ -238,6 +266,27 @@ $timer.Start()
     assert.equal(webviewRender?.docVis, "visible", `恢复后 WebView2 页面 visibilityState 应为 visible（防止 SetIsVisible(false) 残留导致透明空白）: ${JSON.stringify(webviewRender)}`);
     assert.equal(webviewRender?.rafFired, true, `恢复后 rAF 应立即恢复绘制: ${JSON.stringify(webviewRender)}`);
 
+    // 4b) 关键回归：恢复后模拟用户把光标放到桌宠上再移开（连续切换 set_pet_passthrough false -> true -> false -> true），
+    //     确认窗口绝不会因 tao WindowFlags::VISIBLE 失步而突然自动隐藏！
+    const hoverLeaveCheck = await cdp.eval(`(async () => {
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const p1 = await window.__TAURI__.core.invoke("set_pet_passthrough", { enabled: false });
+      await wait(80);
+      const p2 = await window.__TAURI__.core.invoke("set_pet_passthrough", { enabled: true });
+      await wait(120);
+      const p3 = await window.__TAURI__.core.invoke("set_pet_passthrough", { enabled: false });
+      await wait(80);
+      const p4 = await window.__TAURI__.core.invoke("set_pet_passthrough", { enabled: true });
+      await wait(220);
+      const winVis = await window.__TAURI__.window.getCurrentWindow().isVisible();
+      const docVis = document.visibilityState;
+      return { p1, p2, p3, p4, winVis, docVis };
+    })()`);
+    console.log("[STEP 4b] 恢复后悬停再移开（穿透切换）回归实测:", JSON.stringify(hoverLeaveCheck));
+    assert.equal(hoverLeaveCheck?.p2, true, `桌宠待机态应启用穿透: ${JSON.stringify(hoverLeaveCheck)}`);
+    assert.equal(hoverLeaveCheck?.winVis, true, `光标放上去再拿开绝不可自动隐藏窗口: ${JSON.stringify(hoverLeaveCheck)}`);
+    assert.equal(hoverLeaveCheck?.docVis, "visible", `悬停移开后页面应保持 visible: ${JSON.stringify(hoverLeaveCheck)}`);
+
     // 5) 连续第 2 轮：模拟 PC 游戏窗口（窗口化即可触发隐藏）+ 独占全屏分辨率切换导致的隐藏窗口错位 -> 退出游戏自动恢复并重新贴边
     await cdp.eval(`(async () => {
       const cfg = await window.__TAURI__.core.invoke("get_config");
@@ -334,7 +383,12 @@ Write-Output $moved
       // 等待 +450ms 自愈重贴边完成，检验连续第 2 轮恢复后 WebView2 仍真正可见、rAF 正常且窗口已自动回弹至屏幕右边缘
       await sleep(600);
       const cycle2Check = await cdp.eval(`(async () => {
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
         const win = window.__TAURI__.window.getCurrentWindow();
+        await window.__TAURI__.core.invoke("set_pet_passthrough", { enabled: false });
+        await wait(80);
+        await window.__TAURI__.core.invoke("set_pet_passthrough", { enabled: true });
+        await wait(160);
         const winVis = await win.isVisible();
         const pos = await win.outerPosition();
         const size = await win.outerSize();

@@ -351,7 +351,7 @@ pub(crate) fn setup_tray(app: &AppHandle) -> Result<(), String> {
                         app.state::<AppState>()
                             .user_hidden
                             .store(true, std::sync::atomic::Ordering::Release);
-                        let _ = win.hide();
+                        crate::hide_window_silently(&win);
                     } else {
                         app.state::<AppState>()
                             .user_hidden
