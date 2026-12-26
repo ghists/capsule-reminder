@@ -2,10 +2,73 @@ use crate::config::Config;
 use crate::models::{
     validate_and_prepare_task, HistoryEntry, ScheduleType, Task, TaskStatus,
 };
-use crate::storage::sort_tasks;
+use crate::storage::{atomic_write_json, sort_tasks};
+use std::path::Path;
 use chrono::{DateTime, FixedOffset};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
+
+pub const BEFORE_RESTORE: &str = "before-restore.json";
+
+pub fn daily_names(dir: &Path) -> Result<Vec<String>, String> {
+    let mut names = Vec::new();
+    for entry in std::fs::read_dir(dir).map_err(|e| format!("读取备份目录失败：{e}"))? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.len() == 21 && chrono::NaiveDate::parse_from_str(&name, "tasks-%Y-%m-%d.json").is_ok()
+            && entry.file_type().map_err(|e| e.to_string())?.is_file() {
+            names.push(name);
+        }
+    }
+    names.sort_unstable_by(|a,b| b.cmp(a));
+    Ok(names)
+}
+
+pub fn daily_snapshot(dir: &Path, tasks: &[Task], today: chrono::NaiveDate) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("创建备份目录失败：{e}"))?;
+    let path = dir.join(format!("tasks-{today}.json"));
+    if !path.try_exists().map_err(|e| e.to_string())? {
+        atomic_write_json(&path, tasks)?;
+    }
+    for name in daily_names(dir)?.iter().skip(7) {
+        std::fs::remove_file(dir.join(name)).map_err(|e| format!("清理旧快照失败：{e}"))?;
+    }
+    Ok(())
+}
+
+pub fn read_snapshot(dir: &Path, name: &str) -> Result<Vec<Task>, String> {
+    if name != BEFORE_RESTORE && !daily_names(dir)?.iter().any(|v| v == name) {
+        return Err("请选择列表中的任务快照".into());
+    }
+    let path = dir.join(name);
+    let meta = std::fs::symlink_metadata(&path).map_err(|e| format!("无法读取快照：{e}"))?;
+    if !meta.file_type().is_file() {
+        return Err("快照必须为普通文件".into());
+    }
+    let raw = std::fs::read(&path).map_err(|e| e.to_string())?;
+    let mut tasks: Vec<Task> = serde_json::from_slice(&raw).map_err(|e| format!("快照解析失败：{e}"))?;
+    let now = chrono::Local::now().fixed_offset();
+    let mut ids = HashSet::new();
+    for task in &mut tasks {
+        if task.id.trim().is_empty() || !ids.insert(task.id.clone()) {
+            return Err("快照中存在空白或重复的任务编号".into());
+        }
+        // 恢复历史快照时不重放过期自动化动作。
+        if task.schedule.schedule_type == ScheduleType::Once && task.schedule.run_at.is_some_and(|t| t <= now) {
+            task.enabled = false;
+        }
+        if task.state.snooze_until.is_some_and(|t| t <= now) {
+            task.state.snooze_until = None;
+        }
+        let next = task.state.next_run_at;
+        validate_and_prepare_task(task, now)?;
+        if task.enabled && task.status == TaskStatus::Active && next.is_some_and(|at| at > now)
+            && task.schedule.schedule_type != ScheduleType::Once {
+            task.state.next_run_at = next;
+        }
+    }
+    Ok(tasks)
+}
 
 pub const BACKUP_SCHEMA_V1: &str = "capsule-reminder-backup-v1";
 

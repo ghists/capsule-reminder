@@ -209,7 +209,11 @@ export function createAlertQueueController({
     const count = all ? queue.length : 1;
     actionInFlight = true;
     try {
-      await action(cur);
+      // 延后已落盘时若只剩补报箱确认失败，下一次点击只补做确认。
+      if (action && !cur.awaitingConfirmation) {
+        await action(cur);
+        cur.awaitingConfirmation = true;
+      }
       if (queue[0]?.task_id !== targetId || queue[0] !== cur) return;
       for (const item of queue.slice(0, count)) {
         if (!item.task_id.startsWith("__anon_")) {
@@ -221,14 +225,14 @@ export function createAlertQueueController({
       queue.splice(0, count);
       await renderCurrent(true);
     } catch (err) {
-      showError(err);
+      showError(cur.awaitingConfirmation ? `操作已保存，确认失败，请重试确认：${err}` : err);
     } finally {
       actionInFlight = false;
     }
   }
 
-  const dismissCurrent = () => handleCurrent(() => {});
-  const dismissAll = () => handleCurrent(() => {}, true);
+  const dismissCurrent = () => handleCurrent();
+  const dismissAll = () => handleCurrent(null, true);
 
   function snoozeCurrentMinutes(mins) {
     return handleCurrent(async cur => {

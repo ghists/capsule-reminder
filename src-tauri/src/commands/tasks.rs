@@ -737,6 +737,16 @@ pub fn snooze_task_preset(
 
 
 #[tauri::command]
+pub fn list_countdowns(state: State<'_, AppState>) -> Result<Vec<CountdownState>, String> {
+    state.countdown.list(Local::now().fixed_offset())
+}
+
+#[tauri::command]
+pub fn select_countdown(state: State<'_, AppState>, id: String) -> Result<CountdownState, String> {
+    state.countdown.select(&id, Local::now().fixed_offset(), &crate::current_storage_root(&state))
+}
+
+#[tauri::command]
 pub fn get_countdown(state: State<'_, AppState>) -> Result<CountdownState, String> {
     let now = Local::now().fixed_offset();
     state.countdown.snapshot(now)
@@ -760,11 +770,12 @@ pub fn start_countdown(
 #[tauri::command]
 pub fn pause_countdown(
     app: AppHandle,
+    id: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<CountdownState, String> {
     let now = Local::now().fixed_offset();
     let root = crate::current_storage_root(&state);
-    let snap = state.countdown.pause(now, &root)?;
+    let snap = state.countdown.pause(id.as_deref(), now, &root)?;
     let _ = app.emit("capsule://countdown-updated", &snap);
     Ok(snap)
 }
@@ -772,11 +783,12 @@ pub fn pause_countdown(
 #[tauri::command]
 pub fn resume_countdown(
     app: AppHandle,
+    id: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<CountdownState, String> {
     let now = Local::now().fixed_offset();
     let root = crate::current_storage_root(&state);
-    let snap = state.countdown.resume(now, &root)?;
+    let snap = state.countdown.resume(id.as_deref(), now, &root)?;
     state.scheduler_wake.notify_one();
     let _ = app.emit("capsule://countdown-updated", &snap);
     Ok(snap)
@@ -785,11 +797,12 @@ pub fn resume_countdown(
 #[tauri::command]
 pub fn reset_countdown(
     app: AppHandle,
+    id: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<CountdownState, String> {
     let now = Local::now().fixed_offset();
     let root = crate::current_storage_root(&state);
-    let snap = state.countdown.reset(now, &root)?;
+    let snap = state.countdown.reset(id.as_deref(), now, &root)?;
     let _ = app.emit("capsule://countdown-updated", &snap);
     Ok(snap)
 }
@@ -797,12 +810,13 @@ pub fn reset_countdown(
 #[tauri::command]
 pub fn add_countdown_seconds(
     app: AppHandle,
+    id: Option<String>,
     state: State<'_, AppState>,
     delta_secs: i64,
 ) -> Result<CountdownState, String> {
     let now = Local::now().fixed_offset();
     let root = crate::current_storage_root(&state);
-    let snap = state.countdown.add_seconds(delta_secs, now, &root)?;
+    let snap = state.countdown.add_seconds(id.as_deref(), delta_secs, now, &root)?;
     state.scheduler_wake.notify_one();
     let _ = app.emit("capsule://countdown-updated", &snap);
     Ok(snap)
@@ -811,6 +825,7 @@ pub fn add_countdown_seconds(
 #[tauri::command]
 pub fn set_countdown_time(
     app: AppHandle,
+    id: Option<String>,
     state: State<'_, AppState>,
     title: Option<String>,
     duration_secs: u64,
@@ -819,7 +834,7 @@ pub fn set_countdown_time(
     let root = crate::current_storage_root(&state);
     let snap = state
         .countdown
-        .set_duration(title, duration_secs, now, &root)?;
+        .set_duration(id.as_deref(), title, duration_secs, now, &root)?;
     state.scheduler_wake.notify_one();
     let _ = app.emit("capsule://countdown-updated", &snap);
     Ok(snap)
@@ -828,12 +843,13 @@ pub fn set_countdown_time(
 #[tauri::command]
 pub fn set_countdown_title(
     app: AppHandle,
+    id: Option<String>,
     state: State<'_, AppState>,
     title: String,
 ) -> Result<CountdownState, String> {
     let now = Local::now().fixed_offset();
     let root = crate::current_storage_root(&state);
-    let snap = state.countdown.set_title(title, now, &root)?;
+    let snap = state.countdown.set_title(id.as_deref(), title, now, &root)?;
     let _ = app.emit("capsule://countdown-updated", &snap);
     Ok(snap)
 }
@@ -1350,12 +1366,14 @@ pub fn resolve_fuzzy_reminder(
     let root = crate::current_storage_root(&state);
     if start_countdown {
         let secs = (resolved_run_at - now).num_seconds().clamp(60, 86_400) as u64;
-        if let Ok(snap) = state
-            .countdown
-            .start(Some(saved.title.clone()), secs, now, &root)
-        {
-            state.scheduler_wake.notify_one();
-            let _ = app.emit("capsule://countdown-updated", &snap);
+        match state.countdown.start(Some(saved.title.clone()), secs, now, &root) {
+            Ok(snap) => {
+                state.scheduler_wake.notify_one();
+                if let Err(e) = app.emit("capsule://countdown-updated", &snap) {
+                    eprintln!("[倒计时] 已保存，界面刷新失败：{e}");
+                }
+            }
+            Err(e) => crate::scheduler::report_error(&app, &format!("任务已保存，附加倒计时启动失败：{e}")),
         }
     }
 
@@ -1449,7 +1467,8 @@ pub fn snooze_missed_digest(
         .missed_digest
         .list()
         .into_iter()
-        .find(|m| m.task_id == task_id);
+        .find(|m| m.task_id == task_id)
+        .ok_or("该补报已处理，请刷新列表")?;
 
     if let Some(mut task) = state.store.get_task(&task_id)? {
         let title = task.title.clone();
@@ -1464,15 +1483,13 @@ pub fn snooze_missed_digest(
         );
         let _ = app.emit("capsule://tasks-updated", ());
     } else {
-        let cd_title = digest_item
-            .map(|m| m.title)
-            .unwrap_or_else(|| "补报提醒".to_string());
+        let cd_title = digest_item.title;
         let snap = state.countdown.start(Some(cd_title), (mins * 60) as u64, now, &root)?;
         state.scheduler_wake.notify_one();
         let _ = app.emit("capsule://countdown-updated", &snap);
     }
 
-    let _ = state.missed_digest.dismiss(Some(&task_id), &root)?;
+    state.missed_digest.dismiss(Some(&task_id), &root)?;
     let _ = app.emit("capsule://missed-updated", ());
     let _ = app.emit("capsule://history-updated", ());
     Ok(())
@@ -1485,16 +1502,18 @@ pub async fn run_missed_digest_now(
     task_id: String,
 ) -> Result<(), String> {
     let now = Local::now().fixed_offset();
-    let root = crate::current_storage_root(&state);
     let digest_item = state
         .missed_digest
         .list()
         .into_iter()
-        .find(|m| m.task_id == task_id);
+        .find(|m| m.task_id == task_id)
+        .ok_or("该补报已处理，请刷新列表")?;
 
+    let notify_only = crate::scheduler::needs_confirmation(&digest_item);
     let exec_task = if let Some(task) = state.store.get_task(&task_id)? {
         task
-    } else if let Some(item) = digest_item {
+    } else {
+        let item = digest_item;
         let mut actions = vec![Action::Notify {
             message: format!("补报提醒：{}", item.title),
             sound: true,
@@ -1533,19 +1552,15 @@ pub async fn run_missed_digest_now(
             priority: None,
             provenance: None,
         }
-    } else {
-        return Err(format!("未找到对应补报提醒: {task_id}"));
     };
 
-    let _ = state.missed_digest.dismiss(Some(&task_id), &root)?;
-    let _ = app.emit("capsule://missed-updated", ());
     let app_clone = app.clone();
     tauri::async_runtime::spawn(async move {
         crate::executor::execute_due_task_with_opts(
             app_clone,
             crate::scheduler::DueExecution {
                 task: exec_task,
-                is_snooze_only: false,
+                is_snooze_only: notify_only,
             },
             true,
         )
@@ -1733,12 +1748,13 @@ pub fn start_task_pomodoro(
 #[tauri::command]
 pub fn set_pomodoro_cycle(
     app: AppHandle,
+    id: Option<String>,
     state: State<'_, AppState>,
     enabled: bool,
 ) -> Result<CountdownState, String> {
     let now = Local::now().fixed_offset();
     let root = crate::current_storage_root(&state);
-    let snap = state.countdown.set_pomodoro_cycle(enabled, now, &root)?;
+    let snap = state.countdown.set_pomodoro_cycle(id.as_deref(), enabled, now, &root)?;
     let _ = app.emit("capsule://countdown-updated", &snap);
     Ok(snap)
 }

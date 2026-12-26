@@ -558,6 +558,11 @@
               </label>
 
               <div class="inline-actions">
+                <select id="task-snapshots" aria-label="最近七份任务快照"></select>
+                <button type="button" class="btn-secondary" id="restore-snapshot">回滚任务</button>
+              </div>
+              <p>每天保留一份任务快照，最多七份。回滚会替换当前任务，并保留一份回滚前副本，方便撤销。</p>
+              <div class="inline-actions">
                 <button type="button" class="btn-secondary" id="btn-export-backup">导出全量备份 (.json)</button>
                 <button type="button" class="btn-primary" id="btn-import-backup">从备份文件恢复…</button>
                 <span class="inline-feedback" id="backup-feedback"></span>
@@ -1224,10 +1229,12 @@
                 </div>
                 <div class="inline-actions">
                   <button type="button" class="btn-secondary btn-xs" id="btn-check-update">检查新版本</button>
+                  <button type="button" class="btn-primary btn-xs" id="btn-reminder-check">提醒自检</button>
                   <button type="button" class="btn-ghost btn-xs" id="btn-refresh-diagnostics">刷新诊断</button>
                 </div>
               </div>
               <div class="update-box" id="about-update-box" hidden></div>
+              <div class="storage-summary" id="reminder-checks" role="status" hidden></div>
               <div class="storage-summary" id="about-diag-summary">正在读取运行环境诊断信息...</div>
               <div class="inline-actions">
                 <button type="button" class="btn-primary" id="btn-export-diagnostics">导出脱敏诊断报告 (.json)</button>

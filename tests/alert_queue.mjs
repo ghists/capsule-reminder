@@ -42,3 +42,21 @@ for (const task_id of ["A", "__countdown__"]) {
     assert.equal(log.hidden, false);
   });
 }
+
+test("再计时已成功但确认写盘失败时，只重试确认", async () => {
+  let starts = 0, attempts = 0;
+  const {queue, click, log} = fixture(async cmd => {
+    if (cmd === "start_countdown") starts++;
+    if (cmd === "dismiss_missed_digest" && !attempts++) throw Error("确认写盘失败");
+  });
+  await queue.enqueue({task_id:"__countdown__1", title:"休息"});
+  click();
+  await settle();
+  assert.match(log.textContent, /确认写盘失败/);
+  assert.equal(queue.getActiveTaskId(), "__countdown__1");
+  click();
+  await settle();
+  assert.equal(starts, 1);
+  assert.equal(attempts, 2);
+  assert.equal(queue.getActiveTaskId(), null);
+});

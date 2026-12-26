@@ -19,6 +19,26 @@ export function createAboutAndUpdateController({
   const btnCheckUpdateEl = document.getElementById("btn-check-update");
   const updateBoxEl = document.getElementById("about-update-box");
 
+  const checkBtn = document.getElementById("btn-reminder-check");
+  const checkPanel = document.getElementById("reminder-checks");
+  checkBtn.addEventListener("click", async () => {
+    checkPanel.hidden = false;
+    checkPanel.textContent = "正在自检…";
+    checkBtn.disabled = true;
+    try {
+      const results = await invoke("run_reminder_checks");
+      checkPanel.replaceChildren(...results.map(item => {
+        const row = document.createElement("div");
+        row.textContent = [item.name, item.status, item.detail].join(" · ");
+        return row;
+      }));
+    } catch (err) {
+      checkPanel.textContent = String(err);
+    } finally {
+      checkBtn.disabled = false;
+    }
+  });
+
   let lastDiagSnapshot = null;
 
   function setFeedback(text, tone = "") {

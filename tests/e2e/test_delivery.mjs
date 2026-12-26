@@ -21,6 +21,7 @@ test("免打扰时倒计时进入补报箱",async ()=>{
   try {
     await app.invoke("start_countdown",{title:"静音测试",durationSecs:1});
     await until(async ()=>(await app.invoke("list_missed_digest")).some(m=>m.reason_kind==="quiet_hours_deferred"),"免打扰补报",4500);
+    assert.equal((await app.invoke("list_missed_digest"))[0].title,"静音测试");
     assert.notEqual(await app.run('document.querySelector("#capsule").dataset.state'),"alert");
   } finally {await app.close();}
 });

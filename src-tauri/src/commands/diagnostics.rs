@@ -81,6 +81,71 @@ fn collect_diagnostics_payload(app: &AppHandle, state: &AppState) -> serde_json:
     })
 }
 
+fn check_notifications(app: &AppHandle) -> Result<bool, String> {
+    #[cfg(windows)]
+    {
+        use windows::UI::Notifications::{NotificationSetting, ToastNotificationManager};
+        let id = windows::core::HSTRING::from(&app.config().identifier);
+        let setting = ToastNotificationManager::CreateToastNotifierWithId(&id)
+            .and_then(|notifier| notifier.Setting())
+            .map_err(|e| format!("读取 Windows 通知权限失败：{e}"))?;
+        Ok(setting == NotificationSetting::Enabled)
+    }
+    #[cfg(not(windows))]
+    { Err("当前系统无法查询 Windows 通知".into()) }
+}
+
+fn task_file_check(path: &std::path::Path) -> Result<String, String> {
+    let raw = std::fs::read_to_string(path).map_err(|e| format!("无法读取：{e}"))?;
+    let tasks: Vec<crate::models::Task> = serde_json::from_str(raw.trim_start_matches('\u{feff}'))
+        .map_err(|e| format!("解析失败：{e}"))?;
+    // 不截断原文件，另测同目录新建、写入和删除临时文件的权限。
+    std::fs::OpenOptions::new().write(true).open(path).map_err(|e| format!("不可写：{e}"))?;
+    let probe = path.with_file_name(format!(".check-{}.json", uuid::Uuid::new_v4()));
+    crate::storage::atomic_write_json(&probe, &[] as &[u8])?;
+    std::fs::remove_file(probe).map_err(|e| format!("临时文件清理失败：{e}"))?;
+    Ok(format!("{} 条，解析与写入检查通过", tasks.len()))
+}
+
+fn latest_backup(dir: &std::path::Path) -> Result<String, String> {
+    let names = crate::backup::daily_names(dir)?;
+    let name = names.first().ok_or("尚无每日快照")?;
+    let time = dir.join(name).metadata().and_then(|m| m.modified()).map_err(|e| e.to_string())?;
+    Ok(chrono::DateTime::<Local>::from(time).format("%Y-%m-%d %H:%M:%S").to_string())
+}
+
+#[tauri::command]
+pub async fn run_reminder_checks(app: AppHandle) -> Result<Vec<serde_json::Value>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let path = state.store.tasks_path()?;
+        let beat = state.scheduler_heartbeat.load(std::sync::atomic::Ordering::Acquire);
+        let lag = (Local::now().timestamp_millis() as u64).saturating_sub(beat);
+        let poll = state.config.read().map_err(|_| "读取轮询间隔失败")?.system.poll_interval_secs;
+        let row = |name: &str, status: &str, detail: String| serde_json::json!({
+            "name":name,"status":status,"detail":detail
+        });
+        let check = |name: &str, result: Result<String, String>| match result {
+            Ok(msg) => row(name, "正常", msg),
+            Err(e) => row(name, "异常", e),
+        };
+        let switch = |name: &str, result: Result<bool, String>| match result {
+            Ok(true) => row(name, "正常", "已启用".into()),
+            Ok(false) => row(name, "关闭", "未启用".into()),
+            Err(e) => row(name, "无法确认", e),
+        };
+        Ok(vec![
+            check("调度器心跳", if beat == 0 { Err("尚无心跳".into()) }
+                else if lag > (poll + 5) * 1000 { Err(format!("已延迟 {lag} 毫秒")) }
+                else { Ok(format!("距上次心跳 {lag} 毫秒")) }),
+            check("tasks.json", task_file_check(&path)),
+            switch("系统通知", check_notifications(&app)),
+            switch("开机自启计划任务", crate::autostart::scheduled_autostart_enabled()),
+            check("最近自动备份", latest_backup(&path.with_file_name("backups"))),
+        ])
+    }).await.map_err(|e| format!("提醒自检未完成：{e}"))?
+}
+
 #[tauri::command]
 pub fn get_app_diagnostics(app: AppHandle, state: State<'_, AppState>) -> serde_json::Value {
     collect_diagnostics_payload(&app, &state)

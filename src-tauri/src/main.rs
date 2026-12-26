@@ -74,6 +74,7 @@ pub struct AppState {
     /// 最近一次收到新版极速伴侣扩展（fast=true）心跳或上报的当前浏览器页面标题，用于按标签页精准退让
     pub last_fast_browser_ext_title: Arc<RwLock<String>>,
     /// 事件驱动精准调度器唤醒信号（任务/配置/倒计时变更后立刻重新计算最近唤醒时刻）
+    pub scheduler_heartbeat: AtomicU64,
     pub scheduler_wake: Arc<tokio::sync::Notify>,
     /// 全局热键注册警告/降级提示（为空表示用户指定热键已正常激活）
     pub hotkey_warning: Arc<RwLock<Option<String>>>,
@@ -296,7 +297,7 @@ fn main() {
             let loaded_cache = llm::ParseCache::load_from_dir(&storage_root);
             let loaded_countdown = countdown::CountdownManager::load_from_dir(&storage_root).map_err(std::io::Error::other)?;
             let loaded_fatigue = fatigue::FatigueEngine::load_from_dir(&data_dir);
-            let loaded_missed = scheduler::MissedDigestManager::load_from_dir(&storage_root);
+            let loaded_missed = scheduler::MissedDigestManager::load_from_dir(&storage_root).map_err(std::io::Error::other)?;
 
             let tasks_root = if cfg.system.sync_tasks_in_storage_dir {
                 storage_root.clone()
@@ -344,6 +345,7 @@ fn main() {
                 last_browser_ext_seen_ms: Arc::new(AtomicU64::new(0)),
                 last_fast_browser_ext_seen_ms: Arc::new(AtomicU64::new(0)),
                 last_fast_browser_ext_title: Arc::new(RwLock::new(String::new())),
+                scheduler_heartbeat: AtomicU64::new(0),
                 scheduler_wake,
                 hotkey_warning: Arc::new(RwLock::new(None)),
                 pet_menu_opened_at: Arc::new(Mutex::new(std::time::Instant::now())),

@@ -2147,7 +2147,34 @@ const HISTORY_KIND_LABELS = {
   countdown: "倒计时完成",
 };
 
+const snapshots = document.getElementById("task-snapshots");
+const restoreSnapshot = document.getElementById("restore-snapshot");
+restoreSnapshot.addEventListener("click", async () => {
+  restoreSnapshot.disabled = true;
+  try {
+    const count = await invoke("restore_task_snapshot", {name: snapshots.value});
+    backupFeedbackEl.textContent = "已还原 " + count + " 条任务，可选择回滚前副本撤销。";
+    backupFeedbackEl.dataset.tone = "ok";
+    await Promise.all([refreshTasks(), refreshStorageAndHistory()]);
+  } catch (err) {
+    backupFeedbackEl.textContent = String(err);
+    backupFeedbackEl.dataset.tone = "error";
+  } finally {
+    restoreSnapshot.disabled = !snapshots.value;
+  }
+});
+
 async function refreshStorageAndHistory() {
+  try {
+    const names = await invoke("list_task_snapshots");
+    snapshots.replaceChildren(...names.map(name => new Option(
+      name === "before-restore.json" ? "回滚前副本" : name.slice(6,16), name)));
+    restoreSnapshot.disabled = !names.length;
+  } catch (err) {
+    restoreSnapshot.disabled = true;
+    backupFeedbackEl.textContent = String(err);
+    backupFeedbackEl.dataset.tone = "error";
+  }
   try {
     const [info, history, focus] = await Promise.all([
       invoke("get_storage_info"),

@@ -504,6 +504,7 @@
 
         <!-- 1.5 countdown：倒计时紧凑专注模式 -->
         <section class="view view-countdown" id="view-countdown" hidden>
+          <select id="cd-picker" aria-label="选择计时器" hidden></select>
           <div class="cd-header">
             <span class="cd-title" id="cd-title" title="点击修改倒计时标题">专注倒计时</span>
             <input id="cd-title-input" class="cd-title-input" type="text" maxlength="60" placeholder="输入倒计时标题" hidden />
@@ -529,7 +530,7 @@
             <button type="button" class="btn-ghost" id="btn-cd-reset">重置</button>
           </div>
 
-          <div class="cd-presets" id="cd-presets">
+          <div class="cd-presets" id="cd-presets" title="点击预设或自定义可新建独立倒计时，最多同时运行 8 个">
             <button type="button" class="slash-chip cd-preset-btn" data-secs="180" data-label="3分钟倒计时">3分</button>
             <button type="button" class="slash-chip cd-preset-btn" data-secs="300" data-label="5分钟倒计时">5分</button>
             <button type="button" class="slash-chip cd-preset-btn" data-secs="600" data-label="10分钟倒计时">10分</button>

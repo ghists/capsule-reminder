@@ -17,6 +17,11 @@ pub struct MissedDigestManager {
     items: Mutex<Vec<MissedReminderItem>>,
 }
 
+pub(crate) fn needs_confirmation(item: &MissedReminderItem) -> bool {
+    matches!(item.reason_kind.as_str(),
+        "awaiting_ack" | "afk_unread" | "unconfirmed" | "startup_overflow" | "delivery_failed")
+}
+
 impl Default for MissedDigestManager {
     fn default() -> Self {
         Self::new()
@@ -36,26 +41,20 @@ impl MissedDigestManager {
         crate::history::cache_dir_for(storage_root).join("missed_digest.json")
     }
 
-    pub fn load_from_dir(storage_root: &Path) -> Self {
-        let path = Self::cache_file(storage_root);
-        let Ok(raw) = std::fs::read_to_string(&path) else {
-            return Self::new();
+    pub fn load_from_dir(root: &Path) -> Result<Self, String> {
+        let raw = match std::fs::read_to_string(Self::cache_file(root)) {
+            Ok(raw) => raw,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::new()),
+            Err(e) => return Err(format!("读取补报箱失败：{e}")),
         };
-        let trimmed = raw.trim_start_matches('\u{feff}').trim();
-        if trimmed.is_empty() {
-            return Self::new();
-        }
-        match serde_json::from_str::<Vec<MissedReminderItem>>(trimmed) {
-            Ok(mut loaded) => {
-                if loaded.len() > Self::MAX_ITEMS {
-                    loaded.truncate(Self::MAX_ITEMS);
-                }
-                Self {
-                    items: Mutex::new(loaded),
-                }
+        let mut items: Vec<MissedReminderItem> = serde_json::from_str(raw.trim_start_matches('\u{feff}'))
+            .map_err(|e| format!("补报箱解析失败，已保留原文件：{e}"))?;
+        for item in &mut items {
+            if matches!(item.reason_kind.as_str(), "awaiting_ack" | "afk_unread") {
+                item.reason_kind = "unconfirmed".into();
             }
-            Err(_) => Self::new(),
         }
+        Ok(Self { items: Mutex::new(items) })
     }
 
     fn persist(list: &[MissedReminderItem], root: &Path) -> Result<(), String> {
@@ -63,10 +62,8 @@ impl MissedDigestManager {
     }
 
     pub fn list(&self) -> Vec<MissedReminderItem> {
-        self.items
-            .lock()
-            .map(|g| g.clone())
-            .unwrap_or_default()
+        self.items.lock().expect("补报箱锁异常").iter()
+            .filter(|it| it.reason_kind != "awaiting_ack").cloned().collect()
     }
 
     pub fn record_items(
@@ -80,9 +77,15 @@ impl MissedDigestManager {
             guard.retain(|old| old.task_id != item.task_id);
             guard.insert(0, item.clone());
         }
-        if guard.len() > Self::MAX_ITEMS {
-            guard.truncate(Self::MAX_ITEMS);
-        }
+        // 正在等待确认和崩溃恢复的提醒不占用普通补报的三十个位置。
+        let mut regular = 0;
+        guard.retain(|it| {
+            if needs_confirmation(it) {
+                return true;
+            }
+            regular += 1;
+            regular <= Self::MAX_ITEMS
+        });
         Self::persist(&guard, storage_root)?;
         *stored = guard;
         Ok(())
@@ -101,9 +104,9 @@ impl MissedDigestManager {
                 before.saturating_sub(guard.len())
             }
             None => {
-                let cnt = guard.len();
-                guard.clear();
-                cnt
+                let before = guard.len();
+                guard.retain(|it| it.reason_kind == "awaiting_ack");
+                before - guard.len()
             }
         };
         if removed > 0 {
@@ -125,7 +128,8 @@ impl MissedDigestManager {
         let max_h = max_age_hours.max(1);
         let mut kept = guard.clone();
         let before = guard.len();
-        kept.retain(|it| (now - it.detected_at).num_hours() < max_h);
+        kept.retain(|it| needs_confirmation(it)
+            || (now - it.detected_at).num_hours() < max_h);
         let removed = before.saturating_sub(kept.len());
         if removed > 0 {
             if let Err(e) = Self::persist(&kept, storage_root) {
@@ -469,11 +473,19 @@ fn check_countdown_tick(app: &AppHandle) {
     let storage_root = crate::current_storage_root(&state);
     let now = Local::now().fixed_offset();
 
-    let tr = match state.countdown.check_tick_transition(now, &storage_root) {
-        Ok(Some(tr)) => tr,
-        Ok(None) => return,
-        Err(e) => return report_error(app, &e),
-    };
+    // 同一时刻到期的多个计时器在本轮处理完，避免每项多等一次唤醒。
+    loop {
+        match state.countdown.check_tick_transition(now, &storage_root) {
+            Ok(Some(tr)) => notify_countdown(app, now, tr),
+            Ok(None) => return,
+            Err(e) => return report_error(app, &e),
+        }
+    }
+}
+
+fn notify_countdown(app: &AppHandle, now: DateTime<FixedOffset>, tr: crate::countdown::CountdownTickTransition) {
+    let state = app.state::<AppState>();
+    let storage_root = crate::current_storage_root(&state);
     let cd = tr.finished;
 
     let (notif_title, alert_title, msg, emit_cd) = if let Some(next_cd) = tr.next_auto_started {
@@ -723,6 +735,7 @@ pub fn spawn_scheduler(app: AppHandle) {
         loop {
             let state = app.state::<AppState>();
             let now = Local::now().fixed_offset();
+            state.scheduler_heartbeat.store(now.timestamp_millis() as u64, std::sync::atomic::Ordering::Release);
             let poll = match state.config.read() {
                 Ok(cfg) => cfg.system.poll_interval_secs,
                 Err(_) => return report_error(&app, "调度器无法读取轮询间隔"),
@@ -1108,6 +1121,26 @@ mod tests {
     }
 
     #[test]
+    fn pending_alert_survives_clear_expiry_and_failed_ack() {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let now = dt("2026-11-24T10:00:00+08:00");
+        let mgr = MissedDigestManager::new();
+        mgr.record_items(&[MissedReminderItem {
+            task_id: "重启".into(), title: "待确认".into(), due_at: now, detected_at: now,
+            schedule_type: ScheduleType::Once, reason_kind: "awaiting_ack".into(), source_url: None,
+        }], &root).unwrap();
+        assert_eq!(mgr.dismiss(None, &root).unwrap(), 0);
+        assert_eq!(mgr.prune_expired(now + ChronoDuration::days(2), 24, &root), 0);
+        let recovered = MissedDigestManager::load_from_dir(&root).unwrap();
+        let path = MissedDigestManager::cache_file(&root);
+        std::fs::rename(&path, root.join("saved.json")).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(recovered.dismiss(Some("重启"), &root).is_err());
+        assert_eq!(recovered.list()[0].reason_kind, "unconfirmed");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn missed_digest_manager_persists_dedups_and_dismisses() {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -1155,7 +1188,7 @@ mod tests {
             &root,
         ).unwrap();
 
-        let reloaded = MissedDigestManager::load_from_dir(&root);
+        let reloaded = MissedDigestManager::load_from_dir(&root).unwrap();
         let list = reloaded.list();
         assert_eq!(list.len(), 2);
         assert_eq!(list[0].task_id, "t1");

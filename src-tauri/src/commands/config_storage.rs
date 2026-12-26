@@ -748,6 +748,25 @@ pub fn open_companion_extension_dir(state: State<'_, AppState>) -> Result<String
 
 
 #[tauri::command]
+pub fn list_task_snapshots(state: State<'_, AppState>) -> Result<Vec<String>, String> {
+    let dir = state.store.tasks_path()?.with_file_name("backups");
+    let mut names = crate::backup::daily_names(&dir)?;
+    if dir.join(crate::backup::BEFORE_RESTORE).is_file() {
+        names.insert(0, crate::backup::BEFORE_RESTORE.into());
+    }
+    Ok(names)
+}
+
+#[tauri::command]
+pub fn restore_task_snapshot(app: AppHandle, state: State<'_, AppState>, name: String) -> Result<usize, String> {
+    let count = state.store.restore_snapshot(&name)?;
+    if let Err(e) = app.emit("capsule://tasks-updated", ()) {
+        eprintln!("[备份] 已还原任务，通知列表刷新失败：{e}");
+    }
+    Ok(count)
+}
+
+#[tauri::command]
 pub async fn export_full_backup(
     app: AppHandle,
     state: State<'_, AppState>,

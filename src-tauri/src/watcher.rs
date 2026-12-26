@@ -1033,14 +1033,25 @@ pub async fn run_watch_probe(
 
     let now = Local::now().fixed_offset();
     let res = evaluate_watch_task_core(&mut task, &llm_cfg, &watcher_cfg, now, force_llm).await;
+    // 探针可能在调度提交很久后才返回。结果落盘成功后才能通知界面、执行动作。
+    let save_result = |task| -> Result<(), String> {
+        if let Err(e) = state.store.upsert_task(task) {
+            let msg = format!("保存条件检查结果失败，已中止后续操作：{e}");
+            crate::scheduler::report_error(&app, &msg);
+            return Err(msg);
+        }
+        if let Err(e) = app.emit("capsule://tasks-updated", ()) {
+            eprintln!("[条件监控] 已保存，刷新列表失败：{e}");
+        }
+        Ok(())
+    };
 
     match res {
         Ok((check_res, maybe_exec)) => {
-            if let Err(e) = state.store.upsert_task(task) {
-                eprintln!("[watcher] 保存检查结果失败: {e}");
+            save_result(task)?;
+            if let Err(e) = app.emit("capsule://watch_update", &check_res) {
+                eprintln!("[条件监控] 已保存，刷新检查结果失败：{e}");
             }
-            let _ = app.emit("capsule://watch_update", &check_res);
-            let _ = app.emit("capsule://tasks-updated", ());
 
             if let Some(exec_task) = maybe_exec {
                 let _ = state.history.append(
@@ -1088,8 +1099,7 @@ pub async fn run_watch_probe(
                 }
             }
             // 即便失败（如过期归档或探针受阻）也落盘最新任务状态
-            let _ = state.store.upsert_task(task);
-            let _ = app.emit("capsule://tasks-updated", ());
+            save_result(task).map_err(|e| format!("{err}，{e}"))?;
             let _ = state
                 .history
                 .append(&storage_root, "watch_error", &task_title, &err, false);

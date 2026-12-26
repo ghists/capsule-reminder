@@ -998,15 +998,17 @@ pub fn deliver_alert(
     let record = |kind: &str| -> Result<(), String> {
         state.missed_digest.record_items(&[MissedReminderItem {
             task_id: payload.task_id.clone(),
-            title: payload.title.clone(),
+            title: payload.countdown_title.as_ref().unwrap_or(&payload.title).clone(),
             due_at: payload.triggered_at,
             detected_at: payload.triggered_at,
             schedule_type: schedule_type.clone(),
             reason_kind: kind.into(),
             source_url: payload.source_url.clone(),
         }], &root)?;
-        if let Err(e) = app.emit("capsule://missed-updated", ()) {
-            eprintln!("[补报箱] 界面刷新失败：{e}");
+        if kind != "awaiting_ack" {
+            if let Err(e) = app.emit("capsule://missed-updated", ()) {
+                eprintln!("[补报箱] 界面刷新失败：{e}");
+            }
         }
         Ok(())
     };
@@ -1017,9 +1019,8 @@ pub fn deliver_alert(
         }
         return Ok(false);
     }
-    if payload.user_idle {
-        record("afk_unread")?;
-    }
+    // 先持久化再投递；只有异常重启后才将当前弹窗显示为补报。
+    record(if payload.user_idle { "afk_unread" } else { "awaiting_ack" })?;
     {
         // 就绪判定、入队与冲刷使用同一把锁，消除检查后再入队的竞态。
         let mut pending = state.pending_alerts.lock().map_err(|_| "启动提醒缓冲锁异常".to_string())?;

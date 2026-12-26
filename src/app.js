@@ -1978,11 +1978,9 @@ async function init() {
     suppressBlurUntil = Date.now() + 450;
     enterState("countdown", { focusInput: false });
   });
-  await listen("capsule://countdown-updated", (event) => {
-    if (event.payload) {
-      countdownCtrl?.setState(event.payload);
-      if (currentState === "countdown") countdownCtrl?.renderCountdownView();
-    }
+  await listen("capsule://countdown-updated", async () => {
+    await countdownCtrl.refreshCountdownState();
+    if (currentState === "countdown") syncWindowHeight();
   });
   await listen("capsule://alert", async (event) => {
     await alertQueueCtrl?.enqueue(event.payload || {});

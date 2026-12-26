@@ -132,6 +132,22 @@ mod win {
         }
     }
 
+    pub fn query_enabled() -> Result<bool, String> {
+        let output = Command::new("schtasks.exe")
+            .args(["/Query", "/TN", TASK_NAME, "/XML"])
+            .creation_flags(CREATE_NO_WINDOW).output()
+            .map_err(|e| format!("无法查询计划任务：{e}"))?;
+        if !output.status.success() {
+            return Err("未查到自启计划任务或无读取权限".into());
+        }
+        // 仅匹配 XML 中的 ASCII 标签，不输出用户名或启动路径。
+        let xml = String::from_utf8_lossy(&output.stdout).replace('\0', "");
+        if !xml.contains("<LogonTrigger>") || !xml.contains(AUTOSTART_ARG) {
+            return Err("计划任务缺少登录触发器或启动参数".into());
+        }
+        Ok(!xml.contains("<Enabled>false</Enabled>"))
+    }
+
     fn current_user_id() -> String {
         let user = std::env::var("USERNAME").unwrap_or_default();
         match std::env::var("USERDOMAIN") {
@@ -206,6 +222,13 @@ mod win {
 }
 
 /// 同步开机自启（后台线程执行，绝不阻塞 UI 与启动流程）
+pub fn scheduled_autostart_enabled() -> Result<bool, String> {
+    #[cfg(windows)]
+    { win::query_enabled() }
+    #[cfg(not(windows))]
+    { Err("此系统没有 Windows 计划任务".into()) }
+}
+
 pub fn sync_in_background(enabled: bool) {
     if is_isolated_instance() {
         return;

@@ -20,10 +20,8 @@ export function createMissedDigestController({
       items = Array.isArray(next) ? next : [];
       render();
       onUpdateDot?.(items.length > 0);
-    } catch {
-      items = [];
-      render();
-      onUpdateDot?.(false);
+    } catch (err) {
+      onStatus("补报箱读取失败：" + err, "error");
     }
     return items;
   }
@@ -56,6 +54,10 @@ export function createMissedDigestController({
       const tag = document.createElement("span");
       tag.className = "missed-reason-tag";
       const reasonMap = {
+        unconfirmed: "上次未确认",
+        startup_overflow: "启动补报",
+        delivery_failed: "投递失败",
+        game_deferred: "游戏延后",
         afk_unread: "离座未读",
         quiet_hours_deferred: "免打扰延后",
         fullscreen_deferred: "全屏延后",

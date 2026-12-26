@@ -473,14 +473,16 @@ fn default_focus_secs() -> u64 {
     1500
 }
 
-fn default_break_secs() -> u64 {
+pub(crate) fn default_break_secs() -> u64 {
     300
 }
 
+fn new_timer_id() -> String { Uuid::new_v4().to_string() }
+
 /// 倒计时完整快照（用于前后端同步与持久化）
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
 pub struct CountdownState {
+    #[serde(default = "new_timer_id")]
     pub id: String,
     pub title: String,
     pub total_secs: u64,
@@ -516,7 +518,7 @@ impl Default for CountdownState {
             pomodoro_enabled: false,
             pomodoro_phase: PomodoroPhase::None,
             focus_secs: 1500,
-            break_secs: 300,
+            break_secs: default_break_secs(),
             completed_pomodoros: 0,
         }
     }

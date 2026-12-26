@@ -12,6 +12,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 /// 任务仓储抽象 Trait（MVP 采用原子 JSON 文件，预留平滑迁移至 rusqlite 的接口）
 pub trait TaskRepository: Send + Sync {
     fn schedule_cache(&self) -> Result<ScheduleCache, String>;
+    fn tasks_path(&self) -> Result<PathBuf, String>;
+    fn restore_snapshot(&self, name: &str) -> Result<usize, String>;
     fn list_tasks(&self) -> Result<Vec<Task>, String>;
     fn get_task(&self, id: &str) -> Result<Option<Task>, String>;
     fn upsert_task(&self, task: Task) -> Result<Task, String>;
@@ -43,6 +45,7 @@ pub struct ScheduleCache {
 }
 
 struct JsonStoreCache {
+    backup_day: Option<chrono::NaiveDate>,
     schedule: ScheduleCache,
     tasks_path: PathBuf,
     archive_path: PathBuf,
@@ -84,6 +87,7 @@ impl JsonTaskStore {
     fn new_inner(data_dir: &Path, on_change: Option<Arc<tokio::sync::Notify>>) -> Self {
         Self {
             state: Mutex::new(JsonStoreCache {
+                backup_day: None,
                 schedule: ScheduleCache::default(),
                 tasks_path: data_dir.join("tasks.json"),
                 archive_path: data_dir.join("tasks_archive.json"),
@@ -111,7 +115,7 @@ impl JsonTaskStore {
             std::fs::read_to_string(path).map_err(|e| format!("读取 tasks.json 失败: {e}"))?;
         let trimmed = raw.trim_start_matches('\u{feff}').trim();
         if trimmed.is_empty() {
-            return Ok(Vec::new());
+            return Err("tasks.json 为空，已保留原文件".into());
         }
         let mut tasks: Vec<Task> =
             serde_json::from_str(trimmed).map_err(|e| format!("解析 tasks.json 失败: {e}"))?;
@@ -127,7 +131,14 @@ impl JsonTaskStore {
             let loaded = Self::read_disk_tasks_at(&cache.tasks_path)?;
             cache.install(loaded);
         }
-        Ok(cache.tasks.as_ref().expect("任务缓存已填充"))
+        let tasks = cache.tasks.as_ref().expect("任务缓存已填充");
+        let today = chrono::Local::now().date_naive();
+        if cache.backup_day != Some(today) {
+            let dir = cache.tasks_path.with_file_name("backups");
+            crate::backup::daily_snapshot(&dir, tasks, today)?;
+            cache.backup_day = Some(today);
+        }
+        Ok(tasks)
     }
 
     fn write_and_sync_cache(cache: &mut JsonStoreCache, mut tasks: Vec<Task>) -> Result<(), String> {
@@ -182,6 +193,24 @@ fn is_archivable_stale_task(task: &Task, cutoff: DateTime<FixedOffset>) -> bool 
 }
 
 impl TaskRepository for JsonTaskStore {
+    fn tasks_path(&self) -> Result<PathBuf, String> {
+        Ok(self.state.lock().map_err(|_| "任务缓存锁异常")?.tasks_path.clone())
+    }
+
+    fn restore_snapshot(&self, name: &str) -> Result<usize, String> {
+        let mut cache = self.state.lock().map_err(|_| "任务缓存锁异常")?;
+        let dir = cache.tasks_path.with_file_name("backups");
+        let restored = crate::backup::read_snapshot(&dir, name)?;
+        let count = restored.len();
+        let current = Self::ensure_loaded_inner(&mut cache)?;
+        atomic_write_json(&dir.join(crate::backup::BEFORE_RESTORE), current)
+            .map_err(|e| format!("无法备份当前任务，已取消回滚：{e}"))?;
+        Self::write_and_sync_cache(&mut cache, restored)?;
+        drop(cache);
+        self.notify_change();
+        Ok(count)
+    }
+
     fn schedule_cache(&self) -> Result<ScheduleCache, String> {
         let mut cache = self.state.lock().map_err(|_| "读取调度缓存失败".to_string())?;
         Self::ensure_loaded_inner(&mut cache)?;
@@ -355,6 +384,7 @@ impl TaskRepository for JsonTaskStore {
 
         let mut merged = if new_tasks_path.exists() {
             let mut target_tasks = Self::read_disk_tasks_at(&new_tasks_path)?;
+            crate::backup::daily_snapshot(&new_dir.join("backups"), &target_tasks, chrono::Local::now().date_naive())?;
             let mut seen_ids: HashSet<String> =
                 target_tasks.iter().map(|t| t.id.clone()).collect();
             let mut seen_fps: HashSet<String> = target_tasks
@@ -414,6 +444,7 @@ impl TaskRepository for JsonTaskStore {
             }
         }
 
+        cache.backup_day = None;
         cache.tasks_path = new_tasks_path;
         cache.archive_path = new_archive_path;
         let count = merged.len();
@@ -549,6 +580,21 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("capsule_test_{prefix}_{nanos}"));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn daily_snapshot_retains_seven_and_preserves_first_write() {
+        let root = temp_test_dir("daily");
+        let day = chrono::NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
+        for n in 0..10 {
+            crate::backup::daily_snapshot(&root, &[], day + ChronoDuration::days(n)).unwrap();
+        }
+        let names = crate::backup::daily_names(&root).unwrap();
+        assert_eq!(names.len(), 7);
+        assert_eq!(names[6], "tasks-2026-01-04.json");
+        crate::backup::daily_snapshot(&root, &[sample_task("a", "2027-01-01T08:00:00+08:00")], day + ChronoDuration::days(9)).unwrap();
+        assert!(crate::backup::read_snapshot(&root, &names[0]).unwrap().is_empty());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

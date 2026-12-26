@@ -117,6 +117,18 @@ export function createCountdownController({
     presetBtns,
   } = elements;
 
+  const picker = document.getElementById("cd-picker");
+  picker.addEventListener("change", async () => {
+    try {
+      countdownState = await invoke("select_countdown", {id: picker.value});
+      collapseInlineEditors();
+      renderCountdownView();
+    } catch (err) {
+      picker.value = countdownState.id;
+      showCdHint(String(err), "error");
+    }
+  });
+
   let countdownState = {
     title: "专注倒计时",
     total_secs: 1500,
@@ -249,12 +261,18 @@ export function createCountdownController({
 
   async function refreshCountdownState() {
     try {
-      countdownState = await invoke("get_countdown");
+      const entries = await invoke("list_countdowns");
+      countdownState = entries[0];
+      const names = {idle:"待机",running:"运行",paused:"暂停",finished:"结束"};
+      picker.replaceChildren(...entries.map((t,i) =>
+        new Option((i+1) + " · " + t.title + "（" + names[t.status] + "）", t.id)));
+      picker.value = countdownState.id;
+      picker.hidden = entries.length <= 1;
       if (getCurrentState() === "countdown") {
         renderCountdownView();
       }
     } catch (err) {
-      console.error("读取倒计时状态失败", err);
+      showCdHint("计时器读取失败：" + err, "error");
     }
   }
 
@@ -277,9 +295,9 @@ export function createCountdownController({
     showCdHint("");
     try {
       if (countdownState.status === "running") {
-        countdownState = await invoke("pause_countdown");
+        countdownState = await invoke("pause_countdown", {id: countdownState.id});
       } else if (countdownState.status === "paused") {
-        countdownState = await invoke("resume_countdown");
+        countdownState = await invoke("resume_countdown", {id: countdownState.id});
       } else if (countdownState.pomodoro_enabled) {
         const focusSecs = countdownState.focus_secs > 0 ? countdownState.focus_secs : 1500;
         const breakSecs = countdownState.break_secs > 0 ? countdownState.break_secs : 300;
@@ -306,7 +324,7 @@ export function createCountdownController({
     showCdHint("");
     try {
       const nextEnabled = !Boolean(countdownState.pomodoro_enabled);
-      countdownState = await invoke("set_pomodoro_cycle", { enabled: nextEnabled });
+      countdownState = await invoke("set_pomodoro_cycle", { id: countdownState.id, enabled: nextEnabled });
       renderCountdownView();
       showCdHint(
         nextEnabled ? "已开启循环番茄（专注结束后自动进入短休）" : "已关闭循环番茄模式",
@@ -320,7 +338,7 @@ export function createCountdownController({
   btnCdAdd1El.addEventListener("click", async () => {
     showCdHint("");
     try {
-      countdownState = await invoke("add_countdown_seconds", { deltaSecs: 60 });
+      countdownState = await invoke("add_countdown_seconds", { id: countdownState.id, deltaSecs: 60 });
       renderCountdownView();
     } catch (err) {
       showCdHint(String(err), "error");
@@ -330,7 +348,7 @@ export function createCountdownController({
   btnCdResetEl.addEventListener("click", async () => {
     showCdHint("");
     try {
-      countdownState = await invoke("reset_countdown");
+      countdownState = await invoke("reset_countdown", {id: countdownState.id});
       renderCountdownView();
     } catch (err) {
       showCdHint(String(err), "error");
@@ -422,9 +440,9 @@ export function createCountdownController({
 
           try {
             if (countdownState.status === "running" || countdownState.status === "paused") {
-              countdownState = await invoke("add_countdown_seconds", { deltaSecs: delta });
+              countdownState = await invoke("add_countdown_seconds", { id: countdownState.id, deltaSecs: delta });
             } else if (targetSecs !== null) {
-              countdownState = await invoke("set_countdown_time", {
+              countdownState = await invoke("set_countdown_time", { id: countdownState.id,
                 title: null,
                 durationSecs: targetSecs,
               });
@@ -468,7 +486,7 @@ export function createCountdownController({
 
       showCdHint("");
       closeInlineTimeInput();
-      countdownState = await invoke("set_countdown_time", {
+      countdownState = await invoke("set_countdown_time", { id: countdownState.id,
         title: null,
         durationSecs: secs,
       });
@@ -529,7 +547,7 @@ export function createCountdownController({
         return;
       }
       closeTitleEditInput();
-      countdownState = await invoke("set_countdown_title", { title: nextTitle });
+      countdownState = await invoke("set_countdown_title", { id: countdownState.id, title: nextTitle });
       renderCountdownView();
     } catch (err) {
       showCdHint(String(err), "error");
