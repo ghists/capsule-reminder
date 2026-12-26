@@ -1,6 +1,6 @@
 use crate::models::{CountdownState, CountdownStatus, PomodoroPhase};
 use crate::storage::atomic_write_json;
-use chrono::{DateTime, Duration, FixedOffset, Local};
+use chrono::{DateTime, Duration, FixedOffset};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -14,7 +14,7 @@ pub struct CountdownTickTransition {
 
 /// 内存态 + 磁盘持久化倒计时控制器
 pub struct CountdownManager {
-    state: Mutex<CountdownState>,
+    state: Mutex<Vec<CountdownState>>,
 }
 
 impl Default for CountdownManager {
@@ -26,7 +26,7 @@ impl Default for CountdownManager {
 impl CountdownManager {
     pub fn new() -> Self {
         Self {
-            state: Mutex::new(CountdownState::default()),
+            state: Mutex::new(vec![CountdownState::default()]),
         }
     }
 
@@ -34,42 +34,63 @@ impl CountdownManager {
         crate::history::cache_dir_for(storage_root).join("countdown.json")
     }
 
-    pub fn load_from_dir(storage_root: &Path) -> Self {
-        let path = Self::cache_file(storage_root);
-        let Ok(raw) = std::fs::read_to_string(&path) else {
-            return Self::new();
+    pub fn load_from_dir(root: &Path) -> Result<Self, String> {
+        let path = Self::cache_file(root);
+        let raw = match std::fs::read_to_string(&path) {
+            Ok(s) => s,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::new()),
+            Err(e) => return Err(format!("读取倒计时失败：{e}")),
         };
-        let trimmed = raw.trim_start_matches('\u{feff}').trim();
-        if trimmed.is_empty() {
-            return Self::new();
+        let raw = raw.trim_start_matches('\u{feff}').trim();
+        let entries: Vec<CountdownState> = if raw.starts_with('[') {
+            serde_json::from_str(raw)
+        } else {
+            serde_json::from_str(raw).map(|one| vec![one])
+        }.map_err(|e| format!("倒计时损坏，已保留原文件：{e}"))?;
+        if entries.is_empty() || entries.len() > 8 || entries.iter().enumerate().any(|(i,t)| {
+            t.id.is_empty() || entries[..i].iter().any(|a| a.id == t.id)
+                || (t.status == CountdownStatus::Running && t.end_at.is_none())
+        }) {
+            return Err("倒计时数量、标识或结束时间无效，已保留原文件".into());
         }
-        match serde_json::from_str::<CountdownState>(trimmed) {
-            Ok(mut loaded) => {
-                let now = Local::now().fixed_offset();
-                if loaded.status == CountdownStatus::Running {
-                    match loaded.end_at {
-                        Some(end_at) if end_at > now => {
-                            loaded.remaining_secs = (end_at - now).num_seconds().max(1) as u64;
-                        }
-                        _ => {
-                            loaded.status = CountdownStatus::Finished;
-                            loaded.remaining_secs = 0;
-                            loaded.end_at = None;
-                            loaded.updated_at = Some(now);
-                            let _ = Self::persist(&loaded, storage_root);
-                        }
-                    }
-                }
-                Self {
-                    state: Mutex::new(loaded),
-                }
-            }
-            Err(_) => Self::new(),
-        }
+        // 关机期间到期的计时器交给首轮调度，加载时不能直接标记完成。
+        Ok(Self { state: Mutex::new(entries) })
     }
 
-    fn persist(state: &CountdownState, storage_root: &Path) -> Result<(), String> {
-        atomic_write_json(&Self::cache_file(storage_root), state)
+    fn lock(&self) -> Result<std::sync::MutexGuard<'_, Vec<CountdownState>>, String> {
+        self.state.lock().map_err(|_| "获取倒计时状态锁失败".into())
+    }
+
+    fn commit(entries: &mut Vec<CountdownState>, next: Vec<CountdownState>, root: &Path) -> Result<(), String> {
+        atomic_write_json(&Self::cache_file(root), &next)?;
+        *entries = next;
+        Ok(())
+    }
+
+    fn edit(&self, root: &Path, action: impl FnOnce(&mut CountdownState) -> Result<CountdownState, String>) -> Result<CountdownState, String> {
+        let mut entries = self.lock()?;
+        let mut next = entries.clone();
+        let result = action(&mut next[0])?;
+        Self::commit(&mut entries, next, root)?;
+        Ok(result)
+    }
+
+    fn insert(&self, root: &Path, timer: CountdownState) -> Result<CountdownState, String> {
+        let mut entries = self.lock()?;
+        let mut next = entries.clone();
+        if let Some(index) = next.iter().position(|t| matches!(t.status, CountdownStatus::Idle | CountdownStatus::Finished)) {
+            next.remove(index);
+        }
+        if next.len() >= 8 {
+            return Err("最多同时运行 8 个计时器，请先结束一个".into());
+        }
+        next.insert(0, timer.clone());
+        Self::commit(&mut entries, next, root)?;
+        Ok(timer)
+    }
+
+    pub fn next_end(&self) -> Result<Option<DateTime<FixedOffset>>, String> {
+        Ok(self.lock()?.iter().filter_map(|t| t.end_at).min())
     }
 
     fn compute_snapshot(mut st: CountdownState, now: DateTime<FixedOffset>) -> CountdownState {
@@ -86,7 +107,7 @@ impl CountdownManager {
             .state
             .lock()
             .map_err(|_| "获取倒计时状态锁失败".to_string())?;
-        Ok(Self::compute_snapshot(guard.clone(), now))
+        Ok(Self::compute_snapshot(guard[0].clone(), now))
     }
 
     pub fn start(
@@ -110,12 +131,9 @@ impl CountdownManager {
             .unwrap_or("专注倒计时")
             .to_string();
 
-        let mut guard = self
-            .state
-            .lock()
-            .map_err(|_| "获取倒计时状态锁失败".to_string())?;
-
-        *guard = CountdownState {
+        let previous = self.lock()?[0].clone();
+        self.insert(storage_root, CountdownState {
+            id: uuid::Uuid::new_v4().to_string(),
             title: clean_title,
             total_secs: duration_secs,
             remaining_secs: duration_secs,
@@ -126,11 +144,9 @@ impl CountdownManager {
             pomodoro_enabled: false,
             pomodoro_phase: PomodoroPhase::None,
             focus_secs: duration_secs,
-            break_secs: guard.break_secs.clamp(1, 86_400),
-            completed_pomodoros: guard.completed_pomodoros,
-        };
-        Self::persist(&guard, storage_root)?;
-        Ok(guard.clone())
+            break_secs: previous.break_secs.clamp(1, 86_400),
+            completed_pomodoros: previous.completed_pomodoros,
+        })
     }
 
     /// 绑定可选任务并开启循环番茄钟（专注 <-> 短休自动交替）
@@ -152,12 +168,9 @@ impl CountdownManager {
             .unwrap_or("番茄专注")
             .to_string();
 
-        let mut guard = self
-            .state
-            .lock()
-            .map_err(|_| "获取倒计时状态锁失败".to_string())?;
-
-        *guard = CountdownState {
+        let previous = self.lock()?[0].clone();
+        self.insert(storage_root, CountdownState {
+            id: uuid::Uuid::new_v4().to_string(),
             title: clean_title,
             total_secs: focus,
             remaining_secs: focus,
@@ -173,10 +186,8 @@ impl CountdownManager {
             pomodoro_phase: PomodoroPhase::Focus,
             focus_secs: focus,
             break_secs: brk,
-            completed_pomodoros: guard.completed_pomodoros,
-        };
-        Self::persist(&guard, storage_root)?;
-        Ok(guard.clone())
+            completed_pomodoros: previous.completed_pomodoros,
+        })
     }
 
     /// 切换是否开启「专注/休息自动循环番茄」模式
@@ -186,28 +197,24 @@ impl CountdownManager {
         now: DateTime<FixedOffset>,
         storage_root: &Path,
     ) -> Result<CountdownState, String> {
-        let mut guard = self
-            .state
-            .lock()
-            .map_err(|_| "获取倒计时状态锁失败".to_string())?;
-
-        guard.pomodoro_enabled = enabled;
-        if enabled {
-            if guard.focus_secs == 0 {
-                guard.focus_secs = 1500;
+        self.edit(storage_root, |guard| {
+            guard.pomodoro_enabled = enabled;
+            if enabled {
+                if guard.focus_secs == 0 {
+                    guard.focus_secs = 1500;
+                }
+                if guard.break_secs == 0 {
+                    guard.break_secs = 300;
+                }
+                if guard.pomodoro_phase == PomodoroPhase::None {
+                    guard.pomodoro_phase = PomodoroPhase::Focus;
+                }
+            } else {
+                guard.pomodoro_phase = PomodoroPhase::None;
             }
-            if guard.break_secs == 0 {
-                guard.break_secs = 300;
-            }
-            if guard.pomodoro_phase == PomodoroPhase::None {
-                guard.pomodoro_phase = PomodoroPhase::Focus;
-            }
-        } else {
-            guard.pomodoro_phase = PomodoroPhase::None;
-        }
-        guard.updated_at = Some(now);
-        Self::persist(&guard, storage_root)?;
-        Ok(Self::compute_snapshot(guard.clone(), now))
+            guard.updated_at = Some(now);
+            Ok(Self::compute_snapshot(guard.clone(), now))
+        })
     }
 
     pub fn pause(
@@ -215,23 +222,19 @@ impl CountdownManager {
         now: DateTime<FixedOffset>,
         storage_root: &Path,
     ) -> Result<CountdownState, String> {
-        let mut guard = self
-            .state
-            .lock()
-            .map_err(|_| "获取倒计时状态锁失败".to_string())?;
-
-        if guard.status == CountdownStatus::Running {
-            let rem = guard
-                .end_at
-                .map(|end_at| (end_at - now).num_seconds().max(1) as u64)
-                .unwrap_or(guard.remaining_secs.max(1));
-            guard.remaining_secs = rem;
-            guard.status = CountdownStatus::Paused;
-            guard.end_at = None;
-            guard.updated_at = Some(now);
-            Self::persist(&guard, storage_root)?;
-        }
-        Ok(guard.clone())
+        self.edit(storage_root, |guard| {
+            if guard.status == CountdownStatus::Running {
+                let rem = guard
+                    .end_at
+                    .map(|end_at| (end_at - now).num_seconds().max(1) as u64)
+                    .unwrap_or(guard.remaining_secs.max(1));
+                guard.remaining_secs = rem;
+                guard.status = CountdownStatus::Paused;
+                guard.end_at = None;
+                guard.updated_at = Some(now);
+            }
+            Ok(guard.clone())
+        })
     }
 
     pub fn resume(
@@ -239,25 +242,21 @@ impl CountdownManager {
         now: DateTime<FixedOffset>,
         storage_root: &Path,
     ) -> Result<CountdownState, String> {
-        let mut guard = self
-            .state
-            .lock()
-            .map_err(|_| "获取倒计时状态锁失败".to_string())?;
+        self.edit(storage_root, |guard| {
+            if guard.status == CountdownStatus::Paused && guard.remaining_secs > 0 {
+                let rem = guard.remaining_secs as i64;
+                guard.status = CountdownStatus::Running;
+                guard.end_at = Some(now + Duration::seconds(rem));
+                guard.updated_at = Some(now);
+                return Ok(guard.clone());
+            }
 
-        if guard.status == CountdownStatus::Paused && guard.remaining_secs > 0 {
-            let rem = guard.remaining_secs as i64;
-            guard.status = CountdownStatus::Running;
-            guard.end_at = Some(now + Duration::seconds(rem));
-            guard.updated_at = Some(now);
-            Self::persist(&guard, storage_root)?;
-            return Ok(guard.clone());
-        }
+            if guard.status == CountdownStatus::Running {
+                return Ok(Self::compute_snapshot(guard.clone(), now));
+            }
 
-        if guard.status == CountdownStatus::Running {
-            return Ok(Self::compute_snapshot(guard.clone(), now));
-        }
-
-        Err("当前没有可继续的倒计时".to_string())
+            Err("当前没有可继续的倒计时".to_string())
+        })
     }
 
     pub fn reset(
@@ -265,23 +264,19 @@ impl CountdownManager {
         now: DateTime<FixedOffset>,
         storage_root: &Path,
     ) -> Result<CountdownState, String> {
-        let mut guard = self
-            .state
-            .lock()
-            .map_err(|_| "获取倒计时状态锁失败".to_string())?;
-
-        let base_total = if guard.total_secs > 0 {
-            guard.total_secs
-        } else {
-            1500
-        };
-        guard.total_secs = base_total;
-        guard.remaining_secs = base_total;
-        guard.status = CountdownStatus::Idle;
-        guard.end_at = None;
-        guard.updated_at = Some(now);
-        Self::persist(&guard, storage_root)?;
-        Ok(guard.clone())
+        self.edit(storage_root, |guard| {
+            let base_total = if guard.total_secs > 0 {
+                guard.total_secs
+            } else {
+                1500
+            };
+            guard.total_secs = base_total;
+            guard.remaining_secs = base_total;
+            guard.status = CountdownStatus::Idle;
+            guard.end_at = None;
+            guard.updated_at = Some(now);
+            Ok(guard.clone())
+        })
     }
 
     pub fn add_seconds(
@@ -290,48 +285,44 @@ impl CountdownManager {
         now: DateTime<FixedOffset>,
         storage_root: &Path,
     ) -> Result<CountdownState, String> {
-        let mut guard = self
-            .state
-            .lock()
-            .map_err(|_| "获取倒计时状态锁失败".to_string())?;
-
-        match guard.status {
-            CountdownStatus::Running => {
-                let current_rem = guard
-                    .end_at
-                    .map(|e| (e - now).num_seconds().max(0))
-                    .unwrap_or(guard.remaining_secs as i64);
-                let next_rem = (current_rem + delta_secs).clamp(1, 86_400 * 7) as u64;
-                if delta_secs > 0 {
-                    guard.total_secs = (guard.total_secs + delta_secs as u64).max(next_rem);
+        self.edit(storage_root, |guard| {
+            match guard.status {
+                CountdownStatus::Running => {
+                    let current_rem = guard
+                        .end_at
+                        .map(|e| (e - now).num_seconds().max(0))
+                        .unwrap_or(guard.remaining_secs as i64);
+                    let next_rem = (current_rem + delta_secs).clamp(1, 86_400 * 7) as u64;
+                    if delta_secs > 0 {
+                        guard.total_secs = (guard.total_secs + delta_secs as u64).max(next_rem);
+                    }
+                    guard.remaining_secs = next_rem;
+                    guard.end_at = Some(now + Duration::seconds(next_rem as i64));
+                    guard.updated_at = Some(now);
                 }
-                guard.remaining_secs = next_rem;
-                guard.end_at = Some(now + Duration::seconds(next_rem as i64));
-                guard.updated_at = Some(now);
-            }
-            CountdownStatus::Paused | CountdownStatus::Idle => {
-                let next_rem = (guard.remaining_secs as i64 + delta_secs).clamp(1, 86_400 * 7) as u64;
-                guard.remaining_secs = next_rem;
-                if guard.status == CountdownStatus::Idle || next_rem > guard.total_secs {
+                CountdownStatus::Paused | CountdownStatus::Idle => {
+                    let next_rem = (guard.remaining_secs as i64 + delta_secs).clamp(1, 86_400 * 7) as u64;
+                    guard.remaining_secs = next_rem;
+                    if guard.status == CountdownStatus::Idle || next_rem > guard.total_secs {
+                        guard.total_secs = next_rem;
+                    }
+                    guard.updated_at = Some(now);
+                }
+                CountdownStatus::Finished => {
+                    if delta_secs <= 0 {
+                        return Err("已结束的倒计时不能减少时长".to_string());
+                    }
+                    let next_rem = (delta_secs).clamp(1, 86_400 * 7) as u64;
                     guard.total_secs = next_rem;
+                    guard.remaining_secs = next_rem;
+                    guard.status = CountdownStatus::Running;
+                    guard.end_at = Some(now + Duration::seconds(next_rem as i64));
+                    guard.updated_at = Some(now);
                 }
-                guard.updated_at = Some(now);
             }
-            CountdownStatus::Finished => {
-                if delta_secs <= 0 {
-                    return Err("已结束的倒计时不能减少时长".to_string());
-                }
-                let next_rem = (delta_secs).clamp(1, 86_400 * 7) as u64;
-                guard.total_secs = next_rem;
-                guard.remaining_secs = next_rem;
-                guard.status = CountdownStatus::Running;
-                guard.end_at = Some(now + Duration::seconds(next_rem as i64));
-                guard.updated_at = Some(now);
-            }
-        }
 
-        Self::persist(&guard, storage_root)?;
-        Ok(Self::compute_snapshot(guard.clone(), now))
+            Ok(Self::compute_snapshot(guard.clone(), now))
+        })
     }
 
     /// 精确设定倒计时剩余时间（点击输入或待机/已结束状态下滚轮调节时调用）
@@ -349,41 +340,37 @@ impl CountdownManager {
             return Err("单次倒计时不能超过 7 天".to_string());
         }
 
-        let mut guard = self
-            .state
-            .lock()
-            .map_err(|_| "获取倒计时状态锁失败".to_string())?;
-
-        if let Some(clean_title) = title
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            guard.title = clean_title.to_string();
-        }
-
-        match guard.status {
-            CountdownStatus::Running => {
-                guard.total_secs = duration_secs;
-                guard.remaining_secs = duration_secs;
-                guard.end_at = Some(now + Duration::seconds(duration_secs as i64));
+        self.edit(storage_root, |guard| {
+            if let Some(clean_title) = title
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                guard.title = clean_title.to_string();
             }
-            CountdownStatus::Paused => {
-                guard.total_secs = duration_secs;
-                guard.remaining_secs = duration_secs;
-                guard.end_at = None;
-            }
-            CountdownStatus::Idle | CountdownStatus::Finished => {
-                guard.total_secs = duration_secs;
-                guard.remaining_secs = duration_secs;
-                guard.status = CountdownStatus::Idle;
-                guard.end_at = None;
-            }
-        }
-        guard.updated_at = Some(now);
 
-        Self::persist(&guard, storage_root)?;
-        Ok(Self::compute_snapshot(guard.clone(), now))
+            match guard.status {
+                CountdownStatus::Running => {
+                    guard.total_secs = duration_secs;
+                    guard.remaining_secs = duration_secs;
+                    guard.end_at = Some(now + Duration::seconds(duration_secs as i64));
+                }
+                CountdownStatus::Paused => {
+                    guard.total_secs = duration_secs;
+                    guard.remaining_secs = duration_secs;
+                    guard.end_at = None;
+                }
+                CountdownStatus::Idle | CountdownStatus::Finished => {
+                    guard.total_secs = duration_secs;
+                    guard.remaining_secs = duration_secs;
+                    guard.status = CountdownStatus::Idle;
+                    guard.end_at = None;
+                }
+            }
+            guard.updated_at = Some(now);
+
+            Ok(Self::compute_snapshot(guard.clone(), now))
+        })
     }
 
     /// 原地修改倒计时标题
@@ -393,51 +380,44 @@ impl CountdownManager {
         now: DateTime<FixedOffset>,
         storage_root: &Path,
     ) -> Result<CountdownState, String> {
-        let mut guard = self
-            .state
-            .lock()
-            .map_err(|_| "获取倒计时状态锁失败".to_string())?;
+        self.edit(storage_root, |guard| {
+            let clean = title.trim();
+            guard.title = if clean.is_empty() {
+                "专注倒计时".to_string()
+            } else {
+                clean.to_string()
+            };
+            guard.updated_at = Some(now);
 
-        let clean = title.trim();
-        guard.title = if clean.is_empty() {
-            "专注倒计时".to_string()
-        } else {
-            clean.to_string()
-        };
-        guard.updated_at = Some(now);
-
-        Self::persist(&guard, storage_root)?;
-        Ok(Self::compute_snapshot(guard.clone(), now))
+            Ok(Self::compute_snapshot(guard.clone(), now))
+        })
     }
 
     /// 纯内存快速检查是否恰好到期；支持普通单次结束与循环番茄钟 Focus <-> ShortBreak 自动切换
     pub fn check_tick_transition(
-        &self,
-        now: DateTime<FixedOffset>,
-        storage_root: &Path,
-    ) -> Option<CountdownTickTransition> {
-        let mut guard = self.state.lock().ok()?;
-        if guard.status != CountdownStatus::Running {
-            return None;
-        }
-        let end_at = guard.end_at?;
-        if now < end_at {
-            return None;
-        }
+        &self, now: DateTime<FixedOffset>, storage_root: &Path,
+    ) -> Result<Option<CountdownTickTransition>, String> {
+        let mut entries = self.lock()?;
+        let Some(index) = entries.iter().position(|t| t.status == CountdownStatus::Running && t.end_at.is_some_and(|end| end <= now)) else {
+            return Ok(None);
+        };
+        let mut next = entries.clone();
+        let transition = Self::advance(&mut next[index], now);
+        Self::commit(&mut entries, next, storage_root)?;
+        Ok(Some(transition))
+    }
 
+    fn advance(guard: &mut CountdownState, now: DateTime<FixedOffset>) -> CountdownTickTransition {
         if !guard.pomodoro_enabled || guard.pomodoro_phase == PomodoroPhase::None {
             guard.status = CountdownStatus::Finished;
             guard.remaining_secs = 0;
             guard.end_at = None;
             guard.updated_at = Some(now);
-            if let Err(e) = Self::persist(&guard, storage_root) {
-                eprintln!("[countdown] 持久化结束状态失败: {e}");
-            }
-            return Some(CountdownTickTransition {
+            return CountdownTickTransition {
                 finished: guard.clone(),
                 next_auto_started: None,
                 completed_focus_secs: None,
-            });
+            };
         }
 
         let mut finished_snap = guard.clone();
@@ -458,14 +438,11 @@ impl CountdownManager {
                 guard.status = CountdownStatus::Running;
                 guard.end_at = Some(now + Duration::seconds(brk as i64));
                 guard.updated_at = Some(now);
-                if let Err(e) = Self::persist(&guard, storage_root) {
-                    eprintln!("[countdown] 持久化番茄休息阶段失败: {e}");
-                }
-                Some(CountdownTickTransition {
+                CountdownTickTransition {
                     finished: finished_snap,
                     next_auto_started: Some(guard.clone()),
                     completed_focus_secs: Some(done_secs),
-                })
+                }
             }
             PomodoroPhase::ShortBreak | PomodoroPhase::None => {
                 let focus = guard.focus_secs.clamp(1, 86_400 * 7);
@@ -475,26 +452,23 @@ impl CountdownManager {
                 guard.status = CountdownStatus::Running;
                 guard.end_at = Some(now + Duration::seconds(focus as i64));
                 guard.updated_at = Some(now);
-                if let Err(e) = Self::persist(&guard, storage_root) {
-                    eprintln!("[countdown] 持久化番茄专注阶段失败: {e}");
-                }
-                Some(CountdownTickTransition {
+                CountdownTickTransition {
                     finished: finished_snap,
                     next_auto_started: Some(guard.clone()),
                     completed_focus_secs: None,
-                })
+                }
             }
         }
     }
 
     /// 纯内存快速检查是否恰好到期；仅在刚好归零触发瞬间写盘并返回 Some
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn check_finished(
         &self,
         now: DateTime<FixedOffset>,
         storage_root: &Path,
     ) -> Option<CountdownState> {
-        self.check_tick_transition(now, storage_root)
+        self.check_tick_transition(now, storage_root).unwrap()
             .map(|tr| tr.finished)
     }
 }
@@ -516,6 +490,18 @@ mod tests {
 
     fn dt(s: &str) -> DateTime<FixedOffset> {
         DateTime::parse_from_rfc3339(s).unwrap()
+    }
+
+    #[test]
+    fn ordinary_timer_preserves_pomodoro() {
+        let root = temp_dir("parallel");
+        let mgr = CountdownManager::new();
+        let now = chrono::Local::now().fixed_offset();
+        mgr.start_pomodoro(None, Some("专注".into()), 60, 15, now, &root).unwrap();
+        mgr.start(Some("喝水".into()), 300, now, &root).unwrap();
+        let tick = mgr.check_tick_transition(now + Duration::seconds(60), &root).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+        assert_eq!(tick.unwrap().completed_focus_secs, Some(60));
     }
 
     #[test]
@@ -561,7 +547,7 @@ mod tests {
         assert_eq!(fin.remaining_secs, 0);
 
         // 重载磁盘文件验证持久化
-        let reloaded = CountdownManager::load_from_dir(&root);
+        let reloaded = CountdownManager::load_from_dir(&root).unwrap();
         let snap = reloaded.snapshot(t2 + Duration::seconds(220)).unwrap();
         assert_eq!(snap.title, "泡面计时");
         assert_eq!(snap.status, CountdownStatus::Finished);
@@ -615,7 +601,7 @@ mod tests {
 
         // 专注归零 -> 计数 +1，自动切入 ShortBreak
         let tr1 = mgr
-            .check_tick_transition(t0 + Duration::seconds(60), &root)
+            .check_tick_transition(t0 + Duration::seconds(60), &root).unwrap()
             .expect("专注完成应流转至休息");
         assert_eq!(tr1.completed_focus_secs, Some(60));
         assert_eq!(tr1.finished.completed_pomodoros, 1);
@@ -626,7 +612,7 @@ mod tests {
 
         // 短休归零 -> 自动开始下一轮 Focus
         let tr2 = mgr
-            .check_tick_transition(t0 + Duration::seconds(75), &root)
+            .check_tick_transition(t0 + Duration::seconds(75), &root).unwrap()
             .expect("休息完成应流转回下一轮专注");
         assert!(tr2.completed_focus_secs.is_none());
         let f2 = tr2.next_auto_started.expect("应自动开始第2轮专注");

@@ -481,6 +481,7 @@ fn default_break_secs() -> u64 {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct CountdownState {
+    pub id: String,
     pub title: String,
     pub total_secs: u64,
     pub remaining_secs: u64,
@@ -504,6 +505,7 @@ pub struct CountdownState {
 impl Default for CountdownState {
     fn default() -> Self {
         Self {
+            id: uuid::Uuid::new_v4().to_string(),
             title: "专注倒计时".to_string(),
             total_secs: 1500,
             remaining_secs: 1500,
@@ -932,6 +934,8 @@ pub struct AfkReturnDigestPayload {
 /// 后端发往前端的提醒事件负载（capsule://alert）
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AlertEventPayload {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub countdown_title: Option<String>,
     pub task_id: String,
     pub title: String,
     pub message: String,

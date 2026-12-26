@@ -903,88 +903,16 @@ fn emit_notify(
     bypass_defer: bool,
 ) -> bool {
     let state = app.state::<crate::AppState>();
-    let notify_cfg = state
-        .config
-        .read()
-        .map(|c| c.notify.clone())
-        .unwrap_or_default();
-    let storage_root = crate::current_storage_root(&state);
-    let now = Local::now().fixed_offset();
-    let priority = crate::models::effective_priority(task);
-
-    if !bypass_defer && priority != crate::models::ReminderPriority::Urgent {
-        let defer_reason = if notify_cfg.is_in_quiet_hours(now) {
-            Some((
-                "quiet_hours_deferred",
-                "处于免打扰时段，普通提醒已暂存至补报箱",
-            ))
-        } else if state.game_hidden.load(std::sync::atomic::Ordering::Acquire) {
-            Some((
-                "game_deferred",
-                "检测到正在运行游戏或全屏播放中，普通提醒已暂存至补报箱",
-            ))
-        } else if notify_cfg.defer_normal_in_fullscreen && is_foreground_fullscreen_now() {
-            Some((
-                "fullscreen_deferred",
-                "检测到前台全屏应用中，已将普通提醒延后至补报箱",
-            ))
-        } else {
-            None
-        };
-
-        if let Some((reason_kind, detail)) = defer_reason {
-            state.missed_digest.record_items(
-                &[MissedReminderItem {
-                    task_id: task.id.clone(),
-                    title: title.to_string(),
-                    due_at: now,
-                    detected_at: now,
-                    schedule_type: task.schedule.schedule_type.clone(),
-                    reason_kind: reason_kind.to_string(),
-                    source_url,
-                }],
-                &storage_root,
-            );
-            let _ = state
-                .history
-                .append(&storage_root, "task_deferred", title, detail, true);
-            let _ = app.emit("capsule://missed-updated", ());
-            let _ = app.emit("capsule://history-updated", ());
+    let notify_cfg = match state.config.read() {
+        Ok(c) => c.notify.clone(),
+        Err(_) => {
+            crate::scheduler::report_error(app, "读取提醒策略失败");
             return false;
         }
-    }
-
-    if let Err(e) = app
-        .notification()
-        .builder()
-        .title(title)
-        .body(message)
-        .show()
-    {
-        eprintln!("[executor] 发送系统原生通知失败: {e}");
-    }
-
-    if let Err(e) = crate::apply_capsule_window_geometry(app, "alert", None) {
-        eprintln!("[executor] 弹出胶囊提醒态失败: {e}");
-    }
-
+    };
+    let now = Local::now().fixed_offset();
+    let priority = crate::models::effective_priority(task);
     let user_idle = crate::sensors::ocr::get_input_idle_ms() >= 90_000;
-    if user_idle {
-        state.missed_digest.record_items(
-            &[MissedReminderItem {
-                task_id: task.id.clone(),
-                title: title.to_string(),
-                due_at: now,
-                detected_at: now,
-                schedule_type: task.schedule.schedule_type.clone(),
-                reason_kind: "afk_unread".to_string(),
-                source_url: source_url.clone(),
-            }],
-            &storage_root,
-        );
-        let _ = app.emit("capsule://missed-updated", ());
-    }
-
     let effective_sound = sound && priority != crate::models::ReminderPriority::Low;
     let (nag_repeat_secs, nag_max_repeats) =
         if priority == crate::models::ReminderPriority::Urgent && notify_cfg.urgent_nag_enabled {
@@ -1008,6 +936,7 @@ fn emit_notify(
         task.companion_run_at.is_some() && has_pending_companion(&state, task);
 
     let payload = AlertEventPayload {
+        countdown_title: None,
         task_id: task.id.clone(),
         title: title.to_string(),
         message: message.to_string(),
@@ -1024,9 +953,95 @@ fn emit_notify(
         has_companion_pending,
         group_id: task.group_id.clone(),
     };
-    let _ = app.emit("capsule://alert", payload);
-    dispatch_webhook_if_enabled(app, title.to_string(), message.to_string(), source_url, priority);
-    true
+    match deliver_alert(app, payload, task.schedule.schedule_type.clone(), title, bypass_defer) {
+        Ok(sent) => sent,
+        Err(e) => {
+            crate::scheduler::report_error(app, &e);
+            false
+        }
+    }
+}
+
+fn check_defer_reason(
+    cfg: &NotifyConfig, now: chrono::DateTime<chrono::FixedOffset>,
+    game_hidden: bool, fullscreen: impl FnOnce() -> bool,
+) -> Option<&'static str> {
+    if cfg.is_in_quiet_hours(now) {
+        Some("quiet_hours_deferred")
+    } else if game_hidden {
+        Some("game_deferred")
+    } else if cfg.defer_normal_in_fullscreen && fullscreen() {
+        Some("fullscreen_deferred")
+    } else {
+        None
+    }
+}
+
+pub fn show_alert(app: &AppHandle, payload: &AlertEventPayload) -> Result<(), String> {
+    crate::apply_capsule_window_geometry(app, "alert", None)?;
+    app.emit_to("main", "capsule://alert", payload).map_err(|e| format!("提醒发送失败：{e}"))
+}
+
+pub fn deliver_alert(
+    app: &AppHandle, payload: AlertEventPayload, schedule_type: crate::models::ScheduleType,
+    notification_title: &str, bypass_defer: bool,
+) -> Result<bool, String> {
+    use std::sync::atomic::Ordering;
+    let state = app.state::<crate::AppState>();
+    let root = crate::current_storage_root(&state);
+    let reason = if bypass_defer || payload.priority == ReminderPriority::Urgent {
+        None
+    } else {
+        let cfg = state.config.read().map_err(|_| "无法读取免打扰配置".to_string())?.notify.clone();
+        check_defer_reason(&cfg, payload.triggered_at, state.game_hidden.load(Ordering::Acquire), is_foreground_fullscreen_now)
+    };
+    let record = |kind: &str| -> Result<(), String> {
+        state.missed_digest.record_items(&[MissedReminderItem {
+            task_id: payload.task_id.clone(),
+            title: payload.title.clone(),
+            due_at: payload.triggered_at,
+            detected_at: payload.triggered_at,
+            schedule_type: schedule_type.clone(),
+            reason_kind: kind.into(),
+            source_url: payload.source_url.clone(),
+        }], &root)?;
+        if let Err(e) = app.emit("capsule://missed-updated", ()) {
+            eprintln!("[补报箱] 界面刷新失败：{e}");
+        }
+        Ok(())
+    };
+    if let Some(kind) = reason {
+        record(kind)?;
+        if let Err(e) = state.history.append(&root, "task_deferred", &payload.title, "免打扰，已保存至补报箱", true) {
+            eprintln!("[补报箱] 写入历史失败：{e}");
+        }
+        return Ok(false);
+    }
+    if payload.user_idle {
+        record("afk_unread")?;
+    }
+    {
+        // 就绪判定、入队与冲刷使用同一把锁，消除检查后再入队的竞态。
+        let mut pending = state.pending_alerts.lock().map_err(|_| "启动提醒缓冲锁异常".to_string())?;
+        if state.ui_ready.load(Ordering::Acquire) {
+            drop(pending);
+            if let Err(e) = show_alert(app, &payload) {
+                record("delivery_failed")?;
+                return Err(e);
+            }
+        } else if pending.len() < 64 {
+            pending.push(payload.clone());
+        } else {
+            drop(pending);
+            record("startup_overflow")?;
+            return Err("启动提醒超过 64 条，超出部分已转入补报箱".into());
+        }
+    }
+    if let Err(e) = app.notification().builder().title(notification_title).body(&payload.message).show() {
+        eprintln!("[提醒] 胶囊已接收，系统通知失败：{e}");
+    }
+    dispatch_webhook_if_enabled(app, payload.title, payload.message, payload.source_url, payload.priority);
+    Ok(true)
 }
 
 fn emit_launch_feedback(
@@ -1211,6 +1226,17 @@ pub async fn execute_due_task_with_opts(app: AppHandle, due: DueExecution, bypas
 mod tests {
     use super::*;
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn defer_policy_covers_countdowns_and_tasks() {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-11-25T00:10:00+08:00").unwrap();
+        let mut cfg = NotifyConfig { quiet_hours_enabled: true, ..NotifyConfig::default() };
+        assert_eq!(check_defer_reason(&cfg, now, false, || false), Some("quiet_hours_deferred"));
+        cfg.quiet_hours_enabled = false;
+        assert_eq!(check_defer_reason(&cfg, now, true, || false), Some("game_deferred"));
+        assert_eq!(check_defer_reason(&cfg, now, false, || true), Some("fullscreen_deferred"));
+        assert_eq!(check_defer_reason(&cfg, now, false, || false), None);
+    }
 
     #[test]
     fn spawn_external_process_detached_writes_marker_without_console() {

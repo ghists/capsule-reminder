@@ -17,6 +17,7 @@ use tasks::{
 /// 构建全量 Tauri 前端 IPC 命令处理器（集中注册全部子模块命令，避免 main.rs 膨胀）
 pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
     tauri::generate_handler![
+        tasks::mark_ui_ready,
         tasks::parse_natural_language,
         tasks::parse_image_natural_language,
         tasks::save_task,

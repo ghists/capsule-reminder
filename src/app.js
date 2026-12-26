@@ -2117,9 +2117,15 @@ async function init() {
     }
   });
   await listen("capsule://watch_update", () => refreshTasks());
+  await listen("capsule://delivery-error", event => showExpandStatus(event.payload, "error"));
 
   if (isFloatingMode()) {
     await enterState(isCountdownMode() ? "countdown" : "expand", { focusInput: false });
+  }
+  try {
+    await invoke("mark_ui_ready");
+  } catch (err) {
+    await enterState("expand", {statusText: String(err), statusTone: "error", focusInput: false});
   }
 }
 

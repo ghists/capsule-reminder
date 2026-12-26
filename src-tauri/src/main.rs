@@ -64,6 +64,8 @@ pub struct AppState {
     pub history: Arc<history::HistoryStore>,
     pub countdown: Arc<countdown::CountdownManager>,
     pub fatigue: Arc<fatigue::FatigueEngine>,
+    pub ui_ready: AtomicBool,
+    pub pending_alerts: Mutex<Vec<models::AlertEventPayload>>,
     pub missed_digest: Arc<scheduler::MissedDigestManager>,
     /// 最近一次收到浏览器伴侣扩展心跳或上报的时间戳（Epoch ms），用于扩展在线状态显示
     pub last_browser_ext_seen_ms: Arc<AtomicU64>,
@@ -306,7 +308,7 @@ fn main() {
 
             let storage_root = history::resolve_storage_root(&data_dir, &cfg.system.storage_dir);
             let loaded_cache = llm::ParseCache::load_from_dir(&storage_root);
-            let loaded_countdown = countdown::CountdownManager::load_from_dir(&storage_root);
+            let loaded_countdown = countdown::CountdownManager::load_from_dir(&storage_root).map_err(std::io::Error::other)?;
             let loaded_fatigue = fatigue::FatigueEngine::load_from_dir(&data_dir);
             let loaded_missed = scheduler::MissedDigestManager::load_from_dir(&storage_root);
 
@@ -350,6 +352,8 @@ fn main() {
                 history: Arc::new(history::HistoryStore::new()),
                 countdown: Arc::new(loaded_countdown),
                 fatigue: Arc::new(loaded_fatigue),
+                ui_ready: AtomicBool::new(false),
+                pending_alerts: Mutex::new(Vec::new()),
                 missed_digest: Arc::new(loaded_missed),
                 last_browser_ext_seen_ms: Arc::new(AtomicU64::new(0)),
                 last_fast_browser_ext_seen_ms: Arc::new(AtomicU64::new(0)),

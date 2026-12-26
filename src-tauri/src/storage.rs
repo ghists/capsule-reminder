@@ -15,6 +15,7 @@ pub trait TaskRepository: Send + Sync {
     fn get_task(&self, id: &str) -> Result<Option<Task>, String>;
     fn upsert_task(&self, task: Task) -> Result<Task, String>;
     fn replace_all(&self, tasks: Vec<Task>) -> Result<(), String>;
+    fn mutate_tasks(&self, edit: &mut dyn FnMut(&mut Vec<Task>) -> Result<bool, String>) -> Result<(), String>;
     fn delete_task(&self, id: &str) -> Result<bool, String>;
     fn archive_stale_tasks(
         &self,
@@ -199,6 +200,15 @@ impl TaskRepository for JsonTaskStore {
         }
         self.notify_change();
         Ok(task)
+    }
+
+    fn mutate_tasks(&self, edit: &mut dyn FnMut(&mut Vec<Task>) -> Result<bool, String>) -> Result<(), String> {
+        let mut cache = self.state.lock().map_err(|_| "获取任务缓存锁失败".to_string())?;
+        let mut tasks = Self::ensure_loaded_inner(&mut cache)?.clone();
+        if edit(&mut tasks)? {
+            Self::write_and_sync_cache(&mut cache, tasks)?;
+        }
+        Ok(())
     }
 
     fn replace_all(&self, tasks: Vec<Task>) -> Result<(), String> {

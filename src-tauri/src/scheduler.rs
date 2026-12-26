@@ -58,10 +58,8 @@ impl MissedDigestManager {
         }
     }
 
-    fn persist(list: &[MissedReminderItem], storage_root: &Path) {
-        if let Err(e) = atomic_write_json(&Self::cache_file(storage_root), list) {
-            eprintln!("[missed_digest] 持久化补报箱失败: {e}");
-        }
+    fn persist(list: &[MissedReminderItem], root: &Path) -> Result<(), String> {
+        atomic_write_json(&Self::cache_file(root), list).map_err(|e| format!("补报箱写入失败：{e}"))
     }
 
     pub fn list(&self) -> Vec<MissedReminderItem> {
@@ -75,10 +73,9 @@ impl MissedDigestManager {
         &self,
         new_items: &[MissedReminderItem],
         storage_root: &Path,
-    ) -> Vec<MissedReminderItem> {
-        let Ok(mut guard) = self.items.lock() else {
-            return Vec::new();
-        };
+    ) -> Result<(), String> {
+        let mut stored = self.items.lock().map_err(|_| "补报箱锁异常".to_string())?;
+        let mut guard = stored.clone();
         for item in new_items {
             guard.retain(|old| old.task_id != item.task_id);
             guard.insert(0, item.clone());
@@ -86,15 +83,17 @@ impl MissedDigestManager {
         if guard.len() > Self::MAX_ITEMS {
             guard.truncate(Self::MAX_ITEMS);
         }
-        Self::persist(&guard, storage_root);
-        guard.clone()
+        Self::persist(&guard, storage_root)?;
+        *stored = guard;
+        Ok(())
     }
 
     pub fn dismiss(&self, task_id: Option<&str>, storage_root: &Path) -> Result<usize, String> {
-        let mut guard = self
+        let mut stored = self
             .items
             .lock()
             .map_err(|_| "获取错过提醒锁失败".to_string())?;
+        let mut guard = stored.clone();
         let removed = match task_id.map(str::trim).filter(|s| !s.is_empty()) {
             Some(tid) => {
                 let before = guard.len();
@@ -108,7 +107,8 @@ impl MissedDigestManager {
             }
         };
         if removed > 0 {
-            Self::persist(&guard, storage_root);
+            Self::persist(&guard, storage_root)?;
+            *stored = guard;
         }
         Ok(removed)
     }
@@ -123,11 +123,16 @@ impl MissedDigestManager {
             return 0;
         };
         let max_h = max_age_hours.max(1);
+        let mut kept = guard.clone();
         let before = guard.len();
-        guard.retain(|it| (now - it.detected_at).num_hours() < max_h);
-        let removed = before.saturating_sub(guard.len());
+        kept.retain(|it| (now - it.detected_at).num_hours() < max_h);
+        let removed = before.saturating_sub(kept.len());
         if removed > 0 {
-            Self::persist(&guard, storage_root);
+            if let Err(e) = Self::persist(&kept, storage_root) {
+                eprintln!("[补报箱] 过期清理失败，保留原有条目：{e}");
+                return 0;
+            }
+            *guard = kept;
         }
         removed
     }
@@ -353,19 +358,39 @@ pub fn evaluate_tick_with_idle(
     out
 }
 
+fn evaluate_and_commit(
+    store: &dyn crate::storage::TaskRepository,
+    mut evaluate: impl FnMut(&mut [Task]) -> TickEvaluation,
+) -> Result<TickEvaluation, String> {
+    let mut eval = TickEvaluation::default();
+    store.mutate_tasks(&mut |tasks| {
+        eval = evaluate(tasks);
+        Ok(eval.dirty)
+    })?;
+    Ok(eval)
+}
+
+pub fn report_error(app: &AppHandle, reason: &str) {
+    eprintln!("[提醒异常] {reason}");
+    if let Err(e) = app.notification().builder().title("胶囊提醒 · 操作失败").body(reason).show() {
+        eprintln!("[提醒异常] 系统通知失败: {e}");
+    }
+    if let Err(e) = app.emit("capsule://delivery-error", reason) {
+        eprintln!("[提醒异常] 界面提示失败: {e}");
+    }
+}
+
 fn run_single_tick(app: &AppHandle) {
     let state = app.state::<AppState>();
-    let mut tasks = match state.store.list_tasks() {
-        Ok(list) => list,
+    let now = Local::now().fixed_offset();
+    let user_afk_3m = crate::sensors::ocr::get_input_idle_ms() >= 180_000;
+    let eval = match evaluate_and_commit(state.store.as_ref(), |tasks| evaluate_tick_with_idle(tasks, now, user_afk_3m)) {
+        Ok(eval) => eval,
         Err(e) => {
-            eprintln!("[scheduler] 读取任务列表失败: {e}");
+            report_error(app, &format!("任务调度已中止：{e}"));
             return;
         }
     };
-
-    let now = Local::now().fixed_offset();
-    let user_afk_3m = crate::sensors::ocr::get_input_idle_ms() >= 180_000;
-    let eval = evaluate_tick_with_idle(&mut tasks, now, user_afk_3m);
 
     if !eval.expired_pending.is_empty() {
         let fatigue_cfg = state
@@ -381,45 +406,47 @@ fn run_single_tick(app: &AppHandle) {
 
     if !eval.missed_tasks.is_empty() {
         let storage_root = crate::current_storage_root(&state);
-        state
-            .missed_digest
-            .record_items(&eval.missed_tasks, &storage_root);
-        let cnt = eval.missed_tasks.len();
-        let preview_titles: Vec<&str> = eval
-            .missed_tasks
-            .iter()
-            .take(3)
-            .map(|m| m.title.as_str())
-            .collect();
-        let summary_msg = if cnt == 1 {
-            format!("错过了提醒「{}」，展开胶囊可一键补提醒或延后", preview_titles[0])
+        if let Err(e) = state.missed_digest.record_items(&eval.missed_tasks, &storage_root) {
+            report_error(app, &e);
         } else {
-            format!(
-                "错过了 {cnt} 条提醒（{}），展开胶囊可一键处理",
-                preview_titles.join("、")
-            )
-        };
-        let _ = state
-            .history
-            .append(&storage_root, "task_missed", "休眠错过提醒", &summary_msg, true);
-        let _ = app.emit("capsule://missed-updated", ());
-        let _ = app.emit("capsule://history-updated", ());
-        if let Err(e) = app
-            .notification()
-            .builder()
-            .title("Capsule Reminder · 错过提醒汇总")
-            .body(&summary_msg)
-            .show()
-        {
-            eprintln!("[scheduler] 发送错过提醒汇总通知失败: {e}");
+            let cnt = eval.missed_tasks.len();
+            let preview_titles: Vec<&str> = eval
+                .missed_tasks
+                .iter()
+                .take(3)
+                .map(|m| m.title.as_str())
+                .collect();
+            let summary_msg = if cnt == 1 {
+                format!("错过了提醒「{}」，展开胶囊可一键补提醒或延后", preview_titles[0])
+            } else {
+                format!(
+                    "错过了 {cnt} 条提醒（{}），展开胶囊可一键处理",
+                    preview_titles.join("、")
+                )
+            };
+            if let Err(e) = state.history.append(&storage_root, "task_missed", "休眠错过提醒", &summary_msg, true) {
+                eprintln!("[补报箱] 已入箱，历史记录写入失败：{e}");
+            }
+            for event in ["capsule://missed-updated", "capsule://history-updated"] {
+                if let Err(e) = app.emit(event, ()) {
+                    eprintln!("[补报箱] 刷新界面失败：{e}");
+                }
+            }
+            if let Err(e) = app
+                .notification()
+                .builder()
+                .title("Capsule Reminder · 错过提醒汇总")
+                .body(&summary_msg)
+                .show()
+            {
+                eprintln!("[scheduler] 发送错过提醒汇总通知失败: {e}");
+            }
         }
     }
 
     if eval.dirty {
-        if let Err(e) = state.store.replace_all(tasks) {
-            eprintln!("[scheduler] 持久化调度状态失败: {e}");
-        } else {
-            let _ = app.emit("capsule://tasks-updated", ());
+        if let Err(e) = app.emit("capsule://tasks-updated", ()) {
+            eprintln!("[调度] 状态已写入，刷新任务列表失败：{e}");
         }
     }
 
@@ -446,8 +473,10 @@ fn check_countdown_tick(app: &AppHandle) {
     let storage_root = crate::current_storage_root(&state);
     let now = Local::now().fixed_offset();
 
-    let Some(tr) = state.countdown.check_tick_transition(now, &storage_root) else {
-        return;
+    let tr = match state.countdown.check_tick_transition(now, &storage_root) {
+        Ok(Some(tr)) => tr,
+        Ok(None) => return,
+        Err(e) => return report_error(app, &e),
     };
     let cd = tr.finished;
 
@@ -503,47 +532,19 @@ fn check_countdown_tick(app: &AppHandle) {
         )
     };
 
-    if let Err(e) = app
-        .notification()
-        .builder()
-        .title(&notif_title)
-        .body(&msg)
-        .show()
-    {
-        eprintln!("[countdown] 发送系统通知失败: {e}");
+    if let Err(e) = app.emit("capsule://countdown-updated", &emit_cd) {
+        eprintln!("[倒计时] 界面刷新失败：{e}");
     }
-
-    let _ = app.emit("capsule://countdown-updated", &emit_cd);
-    if let Err(e) = crate::apply_capsule_window_geometry(app, "alert", None) {
-        eprintln!("[countdown] 弹出提醒态失败: {e}");
-    }
-
-    let user_idle = crate::sensors::ocr::get_input_idle_ms() >= 90_000;
-    if user_idle {
-        state.missed_digest.record_items(
-            &[MissedReminderItem {
-                task_id: "__countdown__".to_string(),
-                title: alert_title.clone(),
-                due_at: now,
-                detected_at: now,
-                schedule_type: ScheduleType::Once,
-                reason_kind: "afk_unread".to_string(),
-                source_url: None,
-            }],
-            &storage_root,
-        );
-        let _ = app.emit("capsule://missed-updated", ());
-    }
-
     let payload = AlertEventPayload {
-        task_id: "__countdown__".to_string(),
+        countdown_title: Some(cd.title.clone()),
+        task_id: format!("__countdown__{}", cd.id),
         title: alert_title,
         message: msg.clone(),
         sound: true,
         triggered_at: now,
         provenance: None,
         source_url: None,
-        user_idle,
+        user_idle: crate::sensors::ocr::get_input_idle_ms() >= 90_000,
         priority: crate::models::ReminderPriority::Normal,
         nag_repeat_secs: 0,
         nag_max_repeats: 0,
@@ -552,14 +553,9 @@ fn check_countdown_tick(app: &AppHandle) {
         has_companion_pending: false,
         group_id: None,
     };
-    let _ = app.emit("capsule://alert", &payload);
-    crate::executor::dispatch_webhook_if_enabled(
-        app,
-        payload.title,
-        msg,
-        None,
-        crate::models::ReminderPriority::Normal,
-    );
+    if let Err(e) = executor::deliver_alert(app, payload, ScheduleType::Once, &notif_title, false) {
+        report_error(app, &e);
+    }
 }
 
 fn earliest_task_due_at(tasks: &[Task]) -> Option<DateTime<FixedOffset>> {
@@ -759,16 +755,12 @@ pub fn spawn_scheduler(app: AppHandle) {
                     .map(|c| c.system.poll_interval_secs.clamp(1, 30))
                     .unwrap_or(10);
                 let tasks = state.store.list_tasks().unwrap_or_default();
-                let (cd_running, cd_rem) = state
-                    .countdown
-                    .snapshot(now)
-                    .map(|s| {
-                        (
-                            matches!(s.status, crate::models::CountdownStatus::Running),
-                            Some(s.remaining_secs),
-                        )
-                    })
-                    .unwrap_or((false, None));
+                let cd_end = match state.countdown.next_end() {
+                    Ok(end) => end,
+                    Err(e) => return report_error(&app, &e),
+                };
+                let cd_running = cd_end.is_some();
+                let cd_rem = cd_end.map(|t| (t - now).num_seconds().max(0) as u64);
                 let earliest_due = earliest_task_due_at(&tasks);
                 let dur = compute_next_scheduler_sleep(&tasks, cd_running, cd_rem, now, poll_secs);
                 (dur, poll_secs, earliest_due)
@@ -857,6 +849,63 @@ mod tests {
             priority: None,
             provenance: None,
         }
+    }
+
+    #[test]
+    fn tick_does_not_lose_concurrent_insert() {
+        use crate::storage::{JsonTaskStore, TaskRepository};
+        use std::sync::{mpsc, Arc};
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let store = Arc::new(JsonTaskStore::new(&root));
+        let task = make_once_task("2026-11-24T10:00:00+08:00", MissedPolicy::Skip);
+        let now = task.state.next_run_at.unwrap();
+        store.upsert_task(task.clone()).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let (done, wait) = mpsc::channel();
+        let other = store.clone();
+        let writer = std::thread::spawn(move || {
+            rx.recv().unwrap();
+            let mut extra = task;
+            extra.id = "extra".into();
+            other.upsert_task(extra).unwrap();
+            done.send(()).unwrap();
+        });
+        evaluate_and_commit(store.as_ref(), |tasks| {
+            tx.send(()).unwrap();
+            // 旧流程能在写回前插入，新流程写线程必须等到提交后才解锁。
+            match wait.recv_timeout(Duration::from_millis(150)) {
+                Ok(()) | Err(mpsc::RecvTimeoutError::Timeout) => (),
+                Err(e) => panic!("{e}"),
+            }
+            evaluate_tick(tasks, now)
+        }).unwrap();
+        writer.join().unwrap();
+        let list = store.list_tasks().unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+        assert!(list.iter().any(|t| t.id == "extra"));
+        assert!(!list.iter().find(|t| t.id == "once-1").unwrap().enabled);
+    }
+
+    #[test]
+    fn tick_write_failure_blocks_all_dispatch() {
+        use crate::storage::{JsonTaskStore, TaskRepository};
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let store = JsonTaskStore::new(&root);
+        let task = make_once_task("2026-11-24T10:00:00+08:00", MissedPolicy::Skip);
+        let now = task.state.next_run_at.unwrap();
+        store.upsert_task(task.clone()).unwrap();
+        let mut calls = 0;
+        let result = evaluate_and_commit(&store, |tasks| {
+            // 仅在临时测试目录制造同名目录阻止文件替换。
+            std::fs::rename(root.join("tasks.json"),root.join("original.json")).unwrap();
+            std::fs::create_dir(root.join("tasks.json")).unwrap();
+            let mut eval = evaluate_tick(tasks, now);
+            eval.due_watches.push(task.clone());
+            eval
+        }).map(|eval| calls += eval.due_tasks.len() + eval.due_watches.len());
+        std::fs::remove_dir_all(root).unwrap();
+        assert_eq!(calls, 0);
+        assert!(result.is_err());
     }
 
     fn make_cron_task(expr: &str, next_run: &str, policy: MissedPolicy) -> Task {
@@ -1103,7 +1152,7 @@ mod tests {
                 },
             ],
             &root,
-        );
+        ).unwrap();
         // 重复记录相同 task_id 去重更新
         mgr.record_items(
             &[MissedReminderItem {
@@ -1116,7 +1165,7 @@ mod tests {
                 source_url: None,
             }],
             &root,
-        );
+        ).unwrap();
 
         let reloaded = MissedDigestManager::load_from_dir(&root);
         let list = reloaded.list();
@@ -1238,7 +1287,7 @@ mod tests {
                 },
             ],
             &root,
-        );
+        ).unwrap();
         assert_eq!(mgr.prune_expired(now, 24, &root), 1);
         let left = mgr.list();
         assert_eq!(left.len(), 1);

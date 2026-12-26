@@ -34,7 +34,9 @@ export function createAlertQueueController({
     snoozeAtBtnEl,
   } = elements;
 
-  let queue = [];
+  const queue = [];
+  let actionInFlight = false;
+  const isTimer = item => item?.task_id?.startsWith("__countdown__");
   let nagTimer = null;
   let nagRepeatsDone = 0;
 
@@ -90,7 +92,7 @@ export function createAlertQueueController({
     }
 
     const cur = queue[0];
-    const isCountdown = cur.task_id === "__countdown__";
+    const isCountdown = isTimer(cur);
     const priority = cur.priority || "normal";
 
     dotEl?.classList.toggle("is-urgent", priority === "urgent");
@@ -193,67 +195,58 @@ export function createAlertQueueController({
     }
   }
 
-  async function dismissCurrent() {
-    stopNagTimer();
-    const cur = queue.shift();
-    if (cur?.task_id && cur.task_id !== "__countdown__" && !cur.task_id.startsWith("__anon_")) {
-      invoke("dismiss_missed_digest", { taskId: cur.task_id }).catch(() => {});
-    }
-    await renderCurrent(true);
+  function showError(err) {
+    launchLogEl.textContent = String(err);
+    launchLogEl.hidden = false;
+    syncWindowHeight();
   }
 
-  async function dismissAll() {
-    stopNagTimer();
-    const removed = queue.splice(0, queue.length);
-    for (const item of removed) {
-      if (item?.task_id && item.task_id !== "__countdown__" && !item.task_id.startsWith("__anon_")) {
-        invoke("dismiss_missed_digest", { taskId: item.task_id }).catch(() => {});
-      }
-    }
-    syncQueueChrome();
-    await enterState("idle");
-  }
-
-  async function snoozeCurrentMinutes(mins) {
+  // 所有移出队列的动作共用互斥，等待期间允许新提醒入队。
+  async function handleCurrent(action, all = false) {
+    if (actionInFlight || !queue.length) return;
     const cur = queue[0];
-    if (!cur) return;
-    stopNagTimer();
-    if (cur.task_id === "__countdown__") {
-      try {
-        const nextCd = await invoke("start_countdown", {
-          title: `再延后 ${mins} 分钟`,
+    const targetId = cur.task_id;
+    const count = all ? queue.length : 1;
+    actionInFlight = true;
+    try {
+      await action(cur);
+      if (queue[0]?.task_id !== targetId || queue[0] !== cur) return;
+      for (const item of queue.slice(0, count)) {
+        if (!item.task_id.startsWith("__anon_")) {
+          await invoke("dismiss_missed_digest", {taskId: item.task_id});
+        }
+      }
+      if (queue[0]?.task_id !== targetId || queue[0] !== cur) return;
+      stopNagTimer();
+      queue.splice(0, count);
+      await renderCurrent(true);
+    } catch (err) {
+      showError(err);
+    } finally {
+      actionInFlight = false;
+    }
+  }
+
+  const dismissCurrent = () => handleCurrent(() => {});
+  const dismissAll = () => handleCurrent(() => {}, true);
+
+  function snoozeCurrentMinutes(mins) {
+    return handleCurrent(async cur => {
+      if (isTimer(cur)) {
+        const next = await invoke("start_countdown", {
+          title: cur.countdown_title || cur.title,
           durationSecs: mins * 60,
         });
-        getCountdownCtrl()?.setState(nextCd);
-      } catch (err) {
-        console.error("重启倒计时失败", err);
+        getCountdownCtrl()?.setState(next);
+      } else {
+        await invoke("snooze_task", {id: cur.task_id, minutes: mins});
       }
-    } else if (cur.task_id && !cur.task_id.startsWith("__anon_")) {
-      try {
-        await invoke("snooze_task", { id: cur.task_id, minutes: mins });
-      } catch (err) {
-        console.error("延后提醒失败", err);
-      }
-      invoke("dismiss_missed_digest", { taskId: cur.task_id }).catch(() => {});
-    }
-    queue.shift();
-    await renderCurrent(true);
+    });
   }
 
-  async function snoozeCurrentPreset(preset) {
-    const cur = queue[0];
-    if (!cur || cur.task_id === "__countdown__") return;
-    stopNagTimer();
-    if (cur.task_id && !cur.task_id.startsWith("__anon_")) {
-      try {
-        await invoke("snooze_task_preset", { id: cur.task_id, preset });
-      } catch (err) {
-        console.error("快速延后提醒失败", err);
-      }
-      invoke("dismiss_missed_digest", { taskId: cur.task_id }).catch(() => {});
-    }
-    queue.shift();
-    await renderCurrent(true);
+  function snoozeCurrentPreset(preset) {
+    if (isTimer(queue[0])) return;
+    return handleCurrent(cur => invoke("snooze_task_preset", {id: cur.task_id, preset}));
   }
 
   async function openCurrentTarget() {
@@ -272,7 +265,7 @@ export function createAlertQueueController({
       li.textContent = info || `已打开：${cur.primary_open_target}`;
       launchLogEl.appendChild(li);
       launchLogEl.hidden = false;
-      if (btnFollowupEl && cur.task_id !== "__countdown__") {
+      if (btnFollowupEl && !isTimer(cur)) {
         btnFollowupEl.hidden = false;
       }
       syncWindowHeight();
@@ -333,30 +326,16 @@ export function createAlertQueueController({
     return true;
   }
 
-  async function createFollowupAndDismiss() {
-    const cur = queue[0];
-    if (!cur || !btnFollowupEl || cur.task_id === "__countdown__") return;
-    btnFollowupEl.disabled = true;
-    btnFollowupEl.textContent = "创建中...";
-    try {
-      const tid = cur.task_id && !cur.task_id.startsWith("__anon_") ? cur.task_id : null;
+  function createFollowupAndDismiss() {
+    if (isTimer(queue[0])) return;
+    return handleCurrent(async cur => {
       await invoke("create_followup_reminder", {
-        taskId: tid,
+        taskId: cur.task_id.startsWith("__anon_") ? null : cur.task_id,
         title: cur.title || "待办",
         minutes: 15,
       });
-      await refreshTasks?.();
-      await dismissCurrent();
-    } catch (err) {
-      btnFollowupEl.disabled = false;
-      btnFollowupEl.textContent = "15分后复查";
-      const li = document.createElement("li");
-      li.className = "launch-item is-error";
-      li.textContent = String(err);
-      launchLogEl.appendChild(li);
-      launchLogEl.hidden = false;
-      syncWindowHeight();
-    }
+      await refreshTasks();
+    });
   }
 
   // 事件绑定
@@ -368,7 +347,7 @@ export function createAlertQueueController({
   });
   btnSnoozeEl?.addEventListener("click", () => {
     const cur = queue[0];
-    snoozeCurrentMinutes(cur?.task_id === "__countdown__" ? 5 : 10);
+    snoozeCurrentMinutes(isTimer(cur) ? 5 : 10);
   });
   btnOpenTargetEl?.addEventListener("click", () => {
     openCurrentTarget();
@@ -435,7 +414,7 @@ export function createAlertQueueController({
       dismissCurrent();
     } else if (e.key === "s" || e.key === "S") {
       e.preventDefault();
-      if (snoozePresetsEl && queue[0]?.task_id !== "__countdown__") {
+      if (snoozePresetsEl && !isTimer(queue[0])) {
         snoozePresetsEl.hidden = false;
         customSnoozeInputEl?.focus();
         syncWindowHeight();

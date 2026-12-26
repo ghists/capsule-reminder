@@ -11,6 +11,17 @@ use crate::AppState;
 use chrono::{DateTime, Duration, FixedOffset, Local, NaiveDateTime, NaiveTime, TimeZone};
 use tauri::{AppHandle, Emitter, State};
 #[tauri::command]
+pub fn mark_ui_ready(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let mut pending = state.pending_alerts.lock().map_err(|_| "启动提醒缓冲锁异常".to_string())?;
+    while let Some(item) = pending.first() {
+        crate::executor::show_alert(&app, item)?;
+        pending.remove(0);
+    }
+    state.ui_ready.store(true, std::sync::atomic::Ordering::Release);
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn parse_natural_language(
     state: State<'_, AppState>,
     input: String,
