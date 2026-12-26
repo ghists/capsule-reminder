@@ -56,7 +56,7 @@ pub struct AppState {
     pub active_hotkey: Arc<Mutex<Option<String>>>,
     pub drag_offset: Arc<Mutex<Option<(f64, f64)>>>,
     pub drag_seq: Arc<AtomicU64>,
-    pub window_mode: Arc<RwLock<String>>,
+    pub window: WindowState,
     /// 当前激活皮肤的布局元数据（用于决定 idle 态是 8px 侧边条还是外挂桌宠尺寸）
     pub active_skin_layout: Arc<RwLock<models::SkinLayout>>,
     pub parse_cache: Arc<Mutex<llm::ParseCache>>,
@@ -89,16 +89,7 @@ pub struct AppState {
     pub pet_drag_peek_preview: Arc<Mutex<String>>,
     /// 桌宠因长时间不打字自动缩边前记住的原位置（再次打字时自动滑回原位）
     pub pet_auto_peek_saved_pos: Arc<Mutex<Option<(i32, i32)>>>,
-    /// 当前是否因检测到前台运行 PC 游戏而处于自动隐藏态
-    pub game_hidden: Arc<AtomicBool>,
-    /// 用户是否显式手动隐藏了主窗口（仅由托盘「显示/隐藏胶囊」或关闭窗口到托盘置位，避免游戏恢复时误覆写手动隐藏，且彻底消除脆弱的 is_visible 竞态）
-    pub user_hidden: Arc<AtomicBool>,
-    /// 游戏自动恢复代次计数器（用于取消过期延时校准并确保分辨率/DWM 恢复稳定后重贴边）
-    pub game_restore_gen: Arc<AtomicU64>,
-    /// 当前识别到的前台游戏显示名称（仅用于状态反馈）
-    pub active_game_name: Arc<RwLock<Option<String>>>,
-    /// 桌宠待机透明空白区像素级动态鼠标穿透态（仅在 pet+idle+!floating 下启用，防止大透明矩形挡住底层点击）
-    pub pet_passthrough: Arc<AtomicBool>,
+
 }
 
 /// 解析当前生效的缓存与历史存储根目录
@@ -259,12 +250,7 @@ fn main() {
                         if is_ct {
                             let _ = apply_click_through(app, false);
                         }
-                        app.state::<AppState>()
-                            .user_hidden
-                            .store(false, Ordering::Release);
-                        if let Some(win) = app.get_webview_window("main") {
-                            focus_window_reliably(&win);
-                        }
+                        request_user_visibility(app, false);
                         if is_floating {
                             let _ = app.emit("capsule://force-expand", ());
                         } else {
@@ -345,7 +331,7 @@ fn main() {
                 active_hotkey: Arc::new(Mutex::new(None)),
                 drag_offset: Arc::new(Mutex::new(None)),
                 drag_seq: Arc::new(AtomicU64::new(0)),
-                window_mode: Arc::new(RwLock::new(initial_mode.to_string())),
+                window: WindowState::new(initial_mode),
                 active_skin_layout: Arc::new(RwLock::new(initial_skin_layout)),
                 parse_cache: Arc::new(Mutex::new(loaded_cache)),
                 parse_stats: Arc::new(Mutex::new(models::ParseStats::default())),
@@ -366,11 +352,6 @@ fn main() {
                 pet_menu_dragging: Arc::new(AtomicBool::new(false)),
                 pet_drag_peek_preview: Arc::new(Mutex::new("none".to_string())),
                 pet_auto_peek_saved_pos: Arc::new(Mutex::new(None)),
-                game_hidden: Arc::new(AtomicBool::new(false)),
-                user_hidden: Arc::new(AtomicBool::new(false)),
-                game_restore_gen: Arc::new(AtomicU64::new(0)),
-                active_game_name: Arc::new(RwLock::new(None)),
-                pet_passthrough: Arc::new(AtomicBool::new(false)),
             });
 
             #[cfg(windows)]
@@ -408,12 +389,8 @@ fn main() {
                         let h = realign_handle.clone();
                         let _ = realign_handle.run_on_main_thread(move || {
                             let st = h.state::<AppState>();
-                            let is_idle = st
-                                .window_mode
-                                .read()
-                                .map(|m| m.as_str() == "idle")
-                                .unwrap_or(false);
-                            let hidden = st.game_hidden.load(Ordering::Acquire);
+                            let is_idle = st.window.snapshot().mode == "idle";
+                            let hidden = !st.window.snapshot().visible();
                             let dragging = st.drag_offset.lock().map(|g| g.is_some()).unwrap_or(false);
                             if is_idle && !hidden && !dragging {
                                 let _ = apply_capsule_window_geometry_opts(&h, "idle", None, Some(false));
@@ -442,11 +419,7 @@ fn main() {
                     loop {
                         tokio::time::sleep(std::time::Duration::from_secs(60)).await;
                         let st = trim_handle.state::<AppState>();
-                        let is_idle = st
-                            .window_mode
-                            .read()
-                            .map(|m| m.as_str() == "idle")
-                            .unwrap_or(false);
+                        let is_idle = st.window.snapshot().mode == "idle";
                         let menu_open = st.pet_menu_visible.load(Ordering::Acquire);
                         let settings_open = trim_handle.get_webview_window("settings").is_some();
                         if is_idle && !menu_open && !settings_open {
@@ -462,16 +435,7 @@ fn main() {
             WindowEvent::CloseRequested { api, .. } => {
                 if window.label() == "main" {
                     api.prevent_close();
-                    window
-                        .app_handle()
-                        .state::<AppState>()
-                        .user_hidden
-                        .store(true, Ordering::Release);
-                    if let Some(win) = window.app_handle().get_webview_window("main") {
-                        hide_window_silently(&win);
-                    } else {
-                        let _ = window.hide();
-                    }
+                    request_user_visibility(window.app_handle(), true);
                 } else if window.label() == "pet-menu" {
                     api.prevent_close();
                     hide_pet_context_menu(window.app_handle());

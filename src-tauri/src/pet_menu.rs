@@ -4,7 +4,7 @@ use crate::config::Config;
 use crate::{
     apply_capsule_window_geometry_opts, apply_click_through, apply_dnd_mode, apply_floating_mode,
     apply_hide_in_game, apply_skin_by_id, find_monitor_at_point, models, open_settings_window_tab,
-    rebuild_tray_menu, show_window_no_activate, skin, storage, sync_autostart, AppState,
+    rebuild_tray_menu, skin, storage, sync_autostart, AppState,
     PET_MENU_IDLE_DESTROY_SECS,
 };
 #[cfg(windows)]
@@ -83,13 +83,8 @@ pub fn build_pet_menu_state(app: &AppHandle) -> PetMenuState {
         .unwrap_or_default();
     let countdown_running = countdown.status == models::CountdownStatus::Running;
 
-    let game_hidden = state.game_hidden.load(Ordering::Acquire);
-    let active_game_name = state
-        .active_game_name
-        .read()
-        .ok()
-        .and_then(|g| g.clone());
-
+    let active_game_name = state.window.snapshot().game;
+    let game_hidden = active_game_name.is_some();
     PetMenuState {
         version: env!("CARGO_PKG_VERSION").to_string(),
         active_skin_id: cfg.ui.active_skin.clone(),
@@ -368,11 +363,7 @@ pub fn handle_pet_menu_action(
                 guard.clone()
             };
             storage::save_config(&state.data_dir, &updated)?;
-            let cur_mode = state
-                .window_mode
-                .read()
-                .map(|m| m.clone())
-                .unwrap_or_else(|_| "idle".to_string());
+            let cur_mode = state.window.snapshot().mode;
             let _ = apply_capsule_window_geometry_opts(app, &cur_mode, None, Some(false));
             let _ = app.emit("capsule://config-changed", &updated);
         }
@@ -389,11 +380,7 @@ pub fn handle_pet_menu_action(
                 guard.clone()
             };
             storage::save_config(&state.data_dir, &updated)?;
-            let cur_mode = state
-                .window_mode
-                .read()
-                .map(|m| m.clone())
-                .unwrap_or_else(|_| "idle".to_string());
+            let cur_mode = state.window.snapshot().mode;
             let _ = apply_capsule_window_geometry_opts(app, &cur_mode, None, Some(false));
             let _ = app.emit("capsule://config-changed", &updated);
         }
@@ -428,11 +415,7 @@ pub fn handle_pet_menu_action(
                 .unwrap_or("");
             if cmd == "start" {
                 hide_pet_context_menu(app);
-                if !app.state::<AppState>().game_hidden.load(Ordering::Acquire) {
-                    if let Some(win) = app.get_webview_window("main") {
-                        show_window_no_activate(&win);
-                    }
-                }
+                crate::restore_visible_window(app)?;
             } else {
                 touch_pet_menu_grace(app);
             }

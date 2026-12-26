@@ -355,31 +355,40 @@ pub fn spawn_pet_input_monitor(app: AppHandle) {
                     .read()
                     .map(|l| l.is_pet_mode())
                     .unwrap_or(false);
-                let mode = state
-                    .window_mode
-                    .read()
-                    .map(|m| m.clone())
-                    .unwrap_or_else(|_| "idle".to_string());
+                let view = state.window.snapshot();
                 let is_floating = state
                     .config
                     .read()
                     .map(|c| c.ui.floating_mode)
                     .unwrap_or(false);
-                let is_game_hidden = state.game_hidden.load(std::sync::atomic::Ordering::Acquire);
                 (
-                    is_pet && mode == "idle" && !is_floating && !is_game_hidden,
-                    mode == "expand" && !is_floating,
+                    is_pet && view.mode == "idle" && !is_floating && view.visible(),
+                    view.mode == "expand" && !is_floating && view.visible(),
                 )
             };
 
-            if !active {
-                if power_paused {
-                    power_paused = false;
-                    let _ = app.emit(
-                        "capsule://pet-power-pause",
-                        serde_json::json!({ "paused": false, "reason": "inactive" }),
-                    );
+            // 展开态外部点击检测也受隐藏、锁屏与长时间无输入约束。
+            power_check_tick = power_check_tick.wrapping_add(1);
+            if (active || expand_unpinned) && (power_paused || (active && needs_warmup) || !expand_watch_armed && expand_unpinned || power_check_tick % 16 == 0) {
+                let reason = is_session_locked_or_long_idle();
+                if power_paused != reason.is_some() {
+                    power_paused = reason.is_some();
+                    needs_warmup = true;
+                    expand_watch_armed = false;
+                    last_active_at = Instant::now();
+                    if let Err(e) = app.emit("capsule://pet-power-pause", serde_json::json!({
+                        "paused": power_paused, "reason": reason.unwrap_or("resumed")
+                    })) {
+                        eprintln!("[桌宠] 刷新节能提示失败：{e}");
+                    }
                 }
+            }
+            if power_paused {
+                tokio::time::sleep(Duration::from_millis(compute_poll_sleep_ms(POWER_PAUSE_IDLE_MS, false, true))).await;
+                continue;
+            }
+
+            if !active {
                 prev_keys.fill(false);
                 prev_generic_mods.fill(false);
                 prev_mouse.fill(false);
@@ -441,36 +450,6 @@ pub fn spawn_pet_input_monitor(app: AppHandle) {
                 continue;
             }
             expand_watch_armed = false;
-
-            // 锁屏 / 熄屏或超长无输入感知：暂停骨骼 Canvas 重绘并把轮询降频至 1000ms
-            power_check_tick = power_check_tick.wrapping_add(1);
-            if power_paused || power_check_tick % 16 == 0 {
-                let pause_reason = is_session_locked_or_long_idle();
-                let next_paused = pause_reason.is_some();
-                if next_paused != power_paused {
-                    power_paused = next_paused;
-                    if !power_paused {
-                        last_active_at = Instant::now();
-                        needs_warmup = true;
-                    }
-                    let _ = app.emit(
-                        "capsule://pet-power-pause",
-                        serde_json::json!({
-                            "paused": power_paused,
-                            "reason": pause_reason.unwrap_or("resumed")
-                        }),
-                    );
-                }
-            }
-            if power_paused {
-                tokio::time::sleep(Duration::from_millis(compute_poll_sleep_ms(
-                    POWER_PAUSE_IDLE_MS,
-                    false,
-                    true,
-                )))
-                .await;
-                continue;
-            }
 
             // 首次进入桌宠待机态时先排空 GetAsyncKeyState 历史 0x0001 边沿位，避免旧按键误弹气泡
             if needs_warmup {

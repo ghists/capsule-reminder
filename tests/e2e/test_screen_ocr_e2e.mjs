@@ -1,3 +1,4 @@
+import {focusScript} from "./isolated.mjs";
 import assert from "node:assert/strict";
 import { execSync, spawn } from "node:child_process";
 import fs from "node:fs";
@@ -220,6 +221,7 @@ async function main() {
       auto_collapse_ms: 3000,
       auto_save_parsed: false,
     },
+    sensors: {clipboard_enabled:false},
     system: { autostart: false, poll_interval_secs: 60, storage_dir: "" },
     ingest: {
       enabled: true,
@@ -500,6 +502,7 @@ async function main() {
 
     // 4. 启动独立白底黑字模拟 Gemini 用量管理窗口，打开设置页 V2 卡片点击「立即测试识别身后窗口」实测真实 Win32 PrintWindow + WinRT OCR
     const posterScript = `
+${focusScript}
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 $form = New-Object System.Windows.Forms.Form
@@ -514,7 +517,19 @@ $lbl.ForeColor = [System.Drawing.Color]::Black
 $lbl.Dock = [System.Windows.Forms.DockStyle]::Fill
 $lbl.TextAlign = [System.Drawing.ContentAlignment]::MiddleCenter
 $form.Controls.Add($lbl)
-$form.Add_Shown({ $form.Activate() })
+$form.Add_Shown({ Set-TestForeground $form })
+$timer = New-Object System.Windows.Forms.Timer
+$timer.Interval = 100
+$timer.Add_Tick({
+  if (Test-Path -LiteralPath "$PSScriptRoot/focus") {
+    $timer.Stop()
+    Set-TestForeground $form
+    if ([CapsuleQA.Focus]::GetForegroundWindow() -eq $form.Handle) {
+      [IO.File]::WriteAllText("$PSScriptRoot/ready", "1")
+    }
+  }
+})
+$timer.Start()
 [System.Windows.Forms.Application]::Run($form)
 `;
     const posterScriptPath = path.join(dataDir, "poster_window.ps1");
@@ -638,6 +653,10 @@ $form.Add_Shown({ $form.Activate() })
     })()`);
 
     // 默认直设开启状态下点击测试识别身后 Gemini 窗口，应直接激活提醒
+    // 仅在模拟窗口确认前台后触发识别，避免误扫用户窗口。
+    fs.writeFileSync(path.join(dataDir,"focus"),"1");
+    for(let n=0;n<40 && !fs.existsSync(path.join(dataDir,"ready"));n++) await sleep(100);
+    assert(fs.existsSync(path.join(dataDir,"ready")), "测试海报无法激活，终止识屏");
     await setCdp.clickSelector("#btn-test-screen-scan");
     await sleep(1600);
     const scanFeedback = await setCdp.eval(

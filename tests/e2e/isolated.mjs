@@ -37,11 +37,14 @@ export async function launch({root, ui={}, notify={}, tasks, setup}={}) {
       WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:"--remote-debugging-port="+port},stdio:"ignore",windowsHide:true
   });
   const errors=[], sockets=[];
-  const close = async () => {
+  const close = async ({preserve=false}={}) => {
     for (const ws of sockets) ws.close();
     if (proc.exitCode===null && proc.pid) {
       spawnSync("taskkill",["/PID",String(proc.pid),"/T","/F"],{windowsHide:true});
       await until(()=>proc.exitCode!==null || proc.signalCode, "退出测试实例");
+    }
+    if (!preserve && path.dirname(dir)===os.tmpdir() && /^capsule140-[A-Za-z0-9]{6}$/.test(path.basename(dir))) {
+      fs.rmSync(dir,{recursive:true,maxRetries:3});
     }
     assert.deepEqual(errors,[]);
   };
@@ -97,17 +100,9 @@ export async function withFullscreen(action) {
     $w.StartPosition="Manual"
     $w.Bounds=[System.Windows.Forms.Screen]::PrimaryScreen.Bounds
     $w.TopMost=$true
-    Add-Type -Namespace CapsuleQA -Name Focus -MemberDefinition '
-      [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern System.IntPtr GetForegroundWindow();
-      [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool SetForegroundWindow(System.IntPtr w);
-      [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(System.IntPtr w,System.IntPtr p);
-      [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool AttachThreadInput(uint a,uint b,bool attach);'
+    ${focusScript}
     $w.Add_Shown({
-      $a=[CapsuleQA.Focus]::GetWindowThreadProcessId($w.Handle,[IntPtr]::Zero)
-      $b=[CapsuleQA.Focus]::GetWindowThreadProcessId([CapsuleQA.Focus]::GetForegroundWindow(),[IntPtr]::Zero)
-      $attached=$a -ne $b -and [CapsuleQA.Focus]::AttachThreadInput($a,$b,$true)
-      try {$w.Activate();[void][CapsuleQA.Focus]::SetForegroundWindow($w.Handle)}
-      finally {if ($attached) {[void][CapsuleQA.Focus]::AttachThreadInput($a,$b,$false)}}
+      Set-TestForeground $w
       [Console]::WriteLine([CapsuleQA.Focus]::GetForegroundWindow() -eq $w.Handle)
     })
     [void]$w.ShowDialog()
@@ -123,3 +118,43 @@ export async function withFullscreen(action) {
     await until(()=>ps.exitCode!==null || ps.signalCode, "关闭模拟窗口");
   }
 }
+
+// 仅用仓库图标构造可重复的十五层绘制负载，避免读取个人皮肤。
+export function petFixture(dir) {
+  const skin=path.join(dir,"skins","test-pet");
+  fs.mkdirSync(skin,{recursive:true});
+  fs.writeFileSync(path.join(skin,"theme.css"),":root {}");
+  const layers=Array.from({length:15},(_,i)=>{
+    const file=i+".png";
+    fs.copyFileSync(path.resolve(import.meta.dirname,"../../src-tauri/icons/128x128.png"),path.join(skin,file));
+    return {file,x:i*2,y:i*2,w:128,h:128,z:i,name:"图层"+i};
+  });
+  fs.writeFileSync(path.join(skin,"layers.json"),JSON.stringify({canvas:{w:160,h:160},layers}));
+  fs.writeFileSync(path.join(skin,"manifest.json"),JSON.stringify({
+    id:"test-pet",name:"基准桌宠",layout:{idle_mode:"pet",idle_width:160,idle_height:160,pet_trigger:"click"},
+    assets:{pet_rig:"layers.json",pet_idle:"0.png"}
+  }));
+}
+
+export async function startPet() {
+  const app=await launch({ui:{active_skin:"test-pet",hide_in_game:true,hide_force_exes:["powershell.exe"]},setup:petFixture});
+  try {
+    await until(()=>app.run("window.__capsulePetRigStats()?.loadedLayers===15"),"载入全部图层",6000);
+    return app;
+  } catch(e) {await app.close();throw e;}
+}
+
+export const focusScript=`
+    Add-Type -Namespace CapsuleQA -Name Focus -MemberDefinition '
+      [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern System.IntPtr GetForegroundWindow();
+      [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool SetForegroundWindow(System.IntPtr w);
+      [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(System.IntPtr w,System.IntPtr p);
+      [System.Runtime.InteropServices.DllImport("user32.dll")] public static extern bool AttachThreadInput(uint a,uint b,bool attach);'
+    function Set-TestForeground($w) {
+      $a=[CapsuleQA.Focus]::GetWindowThreadProcessId($w.Handle,[IntPtr]::Zero)
+      $b=[CapsuleQA.Focus]::GetWindowThreadProcessId([CapsuleQA.Focus]::GetForegroundWindow(),[IntPtr]::Zero)
+      $attached=$a -ne $b -and [CapsuleQA.Focus]::AttachThreadInput($a,$b,$true)
+      try {$w.Activate();[void][CapsuleQA.Focus]::SetForegroundWindow($w.Handle)}
+      finally {if ($attached) {[void][CapsuleQA.Focus]::AttachThreadInput($a,$b,$false)}}
+    }
+`;

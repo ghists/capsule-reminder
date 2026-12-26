@@ -1467,9 +1467,8 @@ pub fn snooze_missed_digest(
         let cd_title = digest_item
             .map(|m| m.title)
             .unwrap_or_else(|| "补报提醒".to_string());
-        let snap = state
-            .countdown
-            .start(Some(cd_title), (mins * 60) as u64, now, &root)?;
+        let snap = state.countdown.start(Some(cd_title), (mins * 60) as u64, now, &root)?;
+        state.scheduler_wake.notify_one();
         let _ = app.emit("capsule://countdown-updated", &snap);
     }
 

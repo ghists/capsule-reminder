@@ -363,11 +363,7 @@ fn submit_candidate_to_backend_inner(
             if let Some(app) = &backend.app {
                 if saved_upd.status == TaskStatus::Active && saved_upd.enabled {
                     let cur_mode = app
-                        .state::<crate::AppState>()
-                        .window_mode
-                        .read()
-                        .map(|m| m.clone())
-                        .unwrap_or_else(|_| "idle".to_string());
+                        .state::<crate::AppState>().window.snapshot().mode;
                     if cur_mode == "idle" && !cfg.ui.floating_mode {
                         let _ = crate::apply_capsule_window_geometry_opts(
                             app,
@@ -488,11 +484,7 @@ fn submit_candidate_to_backend_inner(
 
     if let Some(app) = &backend.app {
         let cur_mode = app
-            .state::<crate::AppState>()
-            .window_mode
-            .read()
-            .map(|m| m.clone())
-            .unwrap_or_else(|_| "idle".to_string());
+            .state::<crate::AppState>().window.snapshot().mode;
         let is_floating = cfg.ui.floating_mode;
 
         if auto_confirm {

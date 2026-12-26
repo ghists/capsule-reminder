@@ -380,17 +380,12 @@ pub fn report_error(app: &AppHandle, reason: &str) {
     }
 }
 
-fn run_single_tick(app: &AppHandle) {
+fn run_single_tick(app: &AppHandle) -> Result<(), String> {
     let state = app.state::<AppState>();
     let now = Local::now().fixed_offset();
     let user_afk_3m = crate::sensors::ocr::get_input_idle_ms() >= 180_000;
-    let eval = match evaluate_and_commit(state.store.as_ref(), |tasks| evaluate_tick_with_idle(tasks, now, user_afk_3m)) {
-        Ok(eval) => eval,
-        Err(e) => {
-            report_error(app, &format!("任务调度已中止：{e}"));
-            return;
-        }
-    };
+    let eval = evaluate_and_commit(state.store.as_ref(), |tasks| evaluate_tick_with_idle(tasks, now, user_afk_3m))
+        .map_err(|e| format!("任务调度已中止：{e}"))?;
 
     if !eval.expired_pending.is_empty() {
         let fatigue_cfg = state
@@ -466,6 +461,7 @@ fn run_single_tick(app: &AppHandle) {
             }
         });
     }
+    Ok(())
 }
 
 fn check_countdown_tick(app: &AppHandle) {
@@ -558,47 +554,31 @@ fn check_countdown_tick(app: &AppHandle) {
     }
 }
 
-fn earliest_task_due_at(tasks: &[Task]) -> Option<DateTime<FixedOffset>> {
-    let mut earliest: Option<DateTime<FixedOffset>> = None;
-    for task in tasks {
-        if let Some(snooze) = task.state.snooze_until {
-            earliest = Some(match earliest {
-                Some(cur) if cur <= snooze => cur,
-                _ => snooze,
-            });
-        }
-        if task.enabled && task.status == TaskStatus::Active {
-            if let Some(next_run) = task.state.next_run_at {
-                earliest = Some(match earliest {
-                    Some(cur) if cur <= next_run => cur,
-                    _ => next_run,
-                });
-            }
-        }
-    }
-    earliest
+pub(crate) fn earliest_task_due_at(tasks: &[Task]) -> Option<DateTime<FixedOffset>> {
+    tasks.iter().flat_map(|t| {
+        let due = match t.status {
+            TaskStatus::PendingConfirm => t.state.created_at.map(|at| at + ChronoDuration::hours(24)),
+            TaskStatus::Active if t.enabled && t.schedule.schedule_type == ScheduleType::Watch =>
+                t.state.next_run_at.into_iter().chain(t.schedule.expires_at).min(),
+            TaskStatus::Active if t.enabled => t.state.next_run_at,
+            _ => None,
+        };
+        [t.state.snooze_until, due].into_iter().flatten()
+    }).min()
 }
 
-/// 计算事件驱动调度器的下一次精准唤醒等待时长（最低 200ms 防止自旋，常规不超过 poll_interval_secs）
+/// 秒数显示由前端刷新，后端只等待任务、计时器或例行维护。
 pub fn compute_next_scheduler_sleep(
-    tasks: &[Task],
-    countdown_running: bool,
-    countdown_remaining_secs: Option<u64>,
+    due: Option<DateTime<FixedOffset>>,
+    timer: Option<DateTime<FixedOffset>>,
     now: DateTime<FixedOffset>,
     max_poll_secs: u64,
 ) -> Duration {
-    let mut best_ms = max_poll_secs.clamp(1, 30) * 1000;
-    if countdown_running {
-        let cd_ms = countdown_remaining_secs
-            .map(|s| s.clamp(1, 1) * 1000)
-            .unwrap_or(1000);
-        best_ms = best_ms.min(cd_ms);
-    }
-    if let Some(due_at) = earliest_task_due_at(tasks) {
-        let diff_ms = (due_at - now).num_milliseconds().max(0) as u64;
-        best_ms = best_ms.min(diff_ms);
-    }
-    Duration::from_millis(best_ms.max(200))
+    let poll = max_poll_secs.clamp(1, 30) * 1000;
+    let ms = [due, timer].into_iter().flatten()
+        .map(|t| (t - now).num_milliseconds().max(200) as u64)
+        .fold(poll, u64::min);
+    Duration::from_millis(ms)
 }
 
 fn run_archive_maintenance(app: &AppHandle) {
@@ -674,11 +654,7 @@ fn check_afk_return_digest(app: &AppHandle, tracker: &mut AfkReturnTracker) {
             .read()
             .map(|c| (c.notify.clone(), c.ui.floating_mode))
             .unwrap_or_else(|_| (Default::default(), false));
-        let mode = state
-            .window_mode
-            .read()
-            .map(|m| m.clone())
-            .unwrap_or_else(|_| "idle".to_string());
+        let mode = state.window.snapshot().mode;
         (cfg.0, cfg.1, mode)
     };
     if !notify_cfg.afk_return_digest_enabled {
@@ -733,10 +709,9 @@ pub fn spawn_scheduler(app: AppHandle) {
             }
         }
         run_archive_maintenance(&app);
-        run_single_tick(&app);
         check_countdown_tick(&app);
-
-        let mut last_task_scan = std::time::Instant::now();
+        let mut last_revision = 0;
+        let mut last_error = None;
         let mut last_prune = std::time::Instant::now();
         let mut last_archive = std::time::Instant::now();
         let mut afk_tracker = AfkReturnTracker::new();
@@ -746,42 +721,55 @@ pub fn spawn_scheduler(app: AppHandle) {
         };
 
         loop {
-            let (sleep_dur, poll_secs, earliest_due) = {
-                let state = app.state::<AppState>();
-                let now = Local::now().fixed_offset();
-                let poll_secs = state
-                    .config
-                    .read()
-                    .map(|c| c.system.poll_interval_secs.clamp(1, 30))
-                    .unwrap_or(10);
-                let tasks = state.store.list_tasks().unwrap_or_default();
-                let cd_end = match state.countdown.next_end() {
-                    Ok(end) => end,
-                    Err(e) => return report_error(&app, &e),
-                };
-                let cd_running = cd_end.is_some();
-                let cd_rem = cd_end.map(|t| (t - now).num_seconds().max(0) as u64);
-                let earliest_due = earliest_task_due_at(&tasks);
-                let dur = compute_next_scheduler_sleep(&tasks, cd_running, cd_rem, now, poll_secs);
-                (dur, poll_secs, earliest_due)
+            let state = app.state::<AppState>();
+            let now = Local::now().fixed_offset();
+            let poll = match state.config.read() {
+                Ok(cfg) => cfg.system.poll_interval_secs,
+                Err(_) => return report_error(&app, "调度器无法读取轮询间隔"),
             };
-
-            let woken_by_notify = tokio::select! {
-                _ = tokio::time::sleep(sleep_dur) => false,
-                _ = wake.notified() => true,
+            let timer = match state.countdown.next_end() {
+                Ok(end) => end,
+                Err(e) => return report_error(&app, &e),
             };
-
-            check_countdown_tick(&app);
+            let mut due = None;
+            match state.store.schedule_cache() {
+                Ok(cache) => {
+                    let changed = last_revision != cache.revision;
+                    last_revision = cache.revision;
+                    due = cache.earliest_due_at;
+                    if changed || due.is_some_and(|t| t <= now) {
+                        match run_single_tick(&app) {
+                            Ok(()) => {
+                                last_error = None;
+                                // 提交后需要获取下一次到期时间。
+                                continue;
+                            }
+                            Err(e) => {
+                                if last_error.as_ref() != Some(&e) { report_error(&app, &e); }
+                                last_error = Some(e);
+                                due = None;
+                            }
+                        }
+                    }
+                }
+                Err(e) => {
+                    if last_error.as_ref() != Some(&e) { report_error(&app, &e); }
+                    last_error = Some(e);
+                }
+            }
+            let sleep_dur = compute_next_scheduler_sleep(due, timer, now, poll);
+            tokio::select! {
+                _ = tokio::time::sleep(sleep_dur) => (),
+                _ = wake.notified() => (),
+            }
+            let now_after = Local::now().fixed_offset();
+            if timer.is_some_and(|t| t <= now_after) {
+                check_countdown_tick(&app);
+            }
             check_afk_return_digest(&app, &mut afk_tracker);
 
-            let now_after = Local::now().fixed_offset();
-            let due_reached = earliest_due.is_some_and(|due_at| now_after >= due_at);
-            if woken_by_notify || due_reached || last_task_scan.elapsed() >= Duration::from_secs(poll_secs) {
-                last_task_scan = std::time::Instant::now();
-                run_single_tick(&app);
-            }
-
             if last_prune.elapsed() >= Duration::from_secs(3600) {
+                last_revision = 0;
                 last_prune = std::time::Instant::now();
                 let state = app.state::<AppState>();
                 let root = crate::current_storage_root(&state);
@@ -1252,11 +1240,11 @@ mod tests {
     fn scheduler_sleep_targets_nearest_due_and_prune_expired_clears_24h_items() {
         let now = dt("2026-11-24T10:00:00+08:00");
         let t = make_once_task("2026-11-24T10:00:03+08:00", MissedPolicy::Skip);
-        let dur = compute_next_scheduler_sleep(&[t], false, None, now, 15);
+        let dur = compute_next_scheduler_sleep(earliest_task_due_at(&[t]), None, now, 15);
         assert_eq!(dur, Duration::from_secs(3));
 
-        let cd_dur = compute_next_scheduler_sleep(&[], true, Some(40), now, 15);
-        assert_eq!(cd_dur, Duration::from_secs(1));
+        let cd_dur = compute_next_scheduler_sleep(None, Some(now + ChronoDuration::seconds(40)), now, 15);
+        assert_eq!(cd_dur, Duration::from_secs(15));
 
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

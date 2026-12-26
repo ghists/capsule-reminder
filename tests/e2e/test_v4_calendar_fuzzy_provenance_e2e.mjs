@@ -222,6 +222,7 @@ async function main() {
       auth_token: E2E_TOKEN,
     },
     sensors: {
+      clipboard_enabled: false, screen_enabled: false,
       auto_confirm_reminders: true,
       auto_confirm_once: true,
       auto_confirm_cron: true,

@@ -11,6 +11,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// 任务仓储抽象 Trait（MVP 采用原子 JSON 文件，预留平滑迁移至 rusqlite 的接口）
 pub trait TaskRepository: Send + Sync {
+    fn schedule_cache(&self) -> Result<ScheduleCache, String>;
     fn list_tasks(&self) -> Result<Vec<Task>, String>;
     fn get_task(&self, id: &str) -> Result<Option<Task>, String>;
     fn upsert_task(&self, task: Task) -> Result<Task, String>;
@@ -35,11 +36,28 @@ pub trait TaskRepository: Send + Sync {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ScheduleCache {
+    pub revision: u64,
+    pub earliest_due_at: Option<DateTime<FixedOffset>>,
+}
+
 struct JsonStoreCache {
+    schedule: ScheduleCache,
     tasks_path: PathBuf,
     archive_path: PathBuf,
     tasks: Option<Vec<Task>>,
     file_sig: Option<(Option<SystemTime>, u64)>,
+}
+
+impl JsonStoreCache {
+    // 内部修改、外部同步及切换目录只从此处更新唤醒点。
+    fn install(&mut self, tasks: Vec<Task>) {
+        self.schedule.revision += 1;
+        self.schedule.earliest_due_at = crate::scheduler::earliest_task_due_at(&tasks);
+        self.tasks = Some(tasks);
+        self.file_sig = read_file_sig(&self.tasks_path);
+    }
 }
 
 /// 基于本地 JSON 文件与内存读缓存、原子写入、动态切换同步目录及 30 天归档的任务存储实现
@@ -66,6 +84,7 @@ impl JsonTaskStore {
     fn new_inner(data_dir: &Path, on_change: Option<Arc<tokio::sync::Notify>>) -> Self {
         Self {
             state: Mutex::new(JsonStoreCache {
+                schedule: ScheduleCache::default(),
                 tasks_path: data_dir.join("tasks.json"),
                 archive_path: data_dir.join("tasks_archive.json"),
                 tasks: None,
@@ -106,8 +125,7 @@ impl JsonTaskStore {
             cache.tasks.is_some() && disk_sig.is_some() && cache.file_sig == disk_sig;
         if !cache_hit {
             let loaded = Self::read_disk_tasks_at(&cache.tasks_path)?;
-            cache.tasks = Some(loaded);
-            cache.file_sig = read_file_sig(&cache.tasks_path);
+            cache.install(loaded);
         }
         Ok(cache.tasks.as_ref().expect("任务缓存已填充"))
     }
@@ -115,8 +133,7 @@ impl JsonTaskStore {
     fn write_and_sync_cache(cache: &mut JsonStoreCache, mut tasks: Vec<Task>) -> Result<(), String> {
         sort_tasks(&mut tasks);
         atomic_write_json(&cache.tasks_path, &tasks)?;
-        cache.tasks = Some(tasks);
-        cache.file_sig = read_file_sig(&cache.tasks_path);
+        cache.install(tasks);
         Ok(())
     }
 
@@ -165,6 +182,12 @@ fn is_archivable_stale_task(task: &Task, cutoff: DateTime<FixedOffset>) -> bool 
 }
 
 impl TaskRepository for JsonTaskStore {
+    fn schedule_cache(&self) -> Result<ScheduleCache, String> {
+        let mut cache = self.state.lock().map_err(|_| "读取调度缓存失败".to_string())?;
+        Self::ensure_loaded_inner(&mut cache)?;
+        Ok(cache.schedule)
+    }
+
     fn list_tasks(&self) -> Result<Vec<Task>, String> {
         let mut cache = self
             .state
@@ -393,9 +416,8 @@ impl TaskRepository for JsonTaskStore {
 
         cache.tasks_path = new_tasks_path;
         cache.archive_path = new_archive_path;
-        cache.tasks = Some(merged.clone());
-        cache.file_sig = read_file_sig(&cache.tasks_path);
         let count = merged.len();
+        cache.install(merged);
         drop(cache);
         self.notify_change();
         Ok(count)
@@ -527,6 +549,24 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("capsule_test_{prefix}_{nanos}"));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn wake_cache_tracks_edits_and_external_sync() {
+        let root = temp_test_dir("wake");
+        let store = JsonTaskStore::new(&root);
+        let task = sample_task("abc", "2027-01-02T10:00:00+08:00");
+        let empty = store.schedule_cache().unwrap();
+        store.upsert_task(task.clone()).unwrap();
+        let first = store.schedule_cache().unwrap();
+        assert!(first.revision > empty.revision);
+        assert_eq!(first.earliest_due_at, task.state.next_run_at);
+        assert_eq!(store.schedule_cache().unwrap(), first);
+        std::fs::write(root.join("tasks.json"), "[]").unwrap();
+        let last = store.schedule_cache().unwrap();
+        assert!(last.revision > first.revision);
+        assert_eq!(last.earliest_due_at, None);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     fn sample_task(id: &str, next_iso: &str) -> Task {

@@ -135,11 +135,7 @@ pub fn apply_skin_by_id(app: &AppHandle, skin_id: &str) -> Result<SkinPayload, S
     }
 
     // 若当前处于贴边待机态且非悬浮模式，立刻按新皮肤布局调整待机窗口尺寸（pill <-> pet 无缝切换）
-    let cur_mode = state
-        .window_mode
-        .read()
-        .map(|m| m.clone())
-        .unwrap_or_else(|_| "idle".to_string());
+    let cur_mode = state.window.snapshot().mode;
     if cur_mode == "idle" && !updated_cfg.ui.floating_mode {
         let _ = apply_capsule_window_geometry_opts(app, "idle", None, Some(false));
     }
@@ -345,28 +341,11 @@ pub(crate) fn setup_tray(app: &AppHandle) -> Result<(), String> {
                     eprintln!("[tray] 切换打游戏自动隐藏失败: {e}");
                 }
             } else if id == "toggle_capsule" {
-                if let Some(win) = app.get_webview_window("main") {
-                    let visible = win.is_visible().unwrap_or(false);
-                    if visible {
-                        app.state::<AppState>()
-                            .user_hidden
-                            .store(true, std::sync::atomic::Ordering::Release);
-                        crate::hide_window_silently(&win);
-                    } else {
-                        app.state::<AppState>()
-                            .user_hidden
-                            .store(false, std::sync::atomic::Ordering::Release);
-                        let is_ct = app
-                            .state::<AppState>()
-                            .config
-                            .read()
-                            .map(|c| c.ui.click_through)
-                            .unwrap_or(false);
-                        if is_ct {
-                            let _ = apply_click_through(app, false);
-                        }
-                        crate::focus_window_reliably(&win);
-                        let _ = app.emit("capsule://force-expand", ());
+                let hide = app.state::<AppState>().window.snapshot().visible();
+                crate::request_user_visibility(app, hide);
+                if !hide {
+                    if let Err(e) = app.emit("capsule://force-expand", ()) {
+                        eprintln!("[托盘] 展开失败：{e}");
                     }
                 }
             } else if id == "open_data_dir" {
@@ -413,33 +392,21 @@ pub(crate) fn setup_tray(app: &AppHandle) -> Result<(), String> {
                         .read()
                         .map(|c| (c.ui.click_through, c.ui.floating_mode))
                         .unwrap_or((false, false));
-                    let mode = st
-                        .window_mode
-                        .read()
-                        .map(|m| m.clone())
-                        .unwrap_or_else(|_| "idle".to_string());
-                    let gh = st.game_hidden.load(std::sync::atomic::Ordering::Acquire);
+                    let mode = st.window.snapshot().mode;
+                    let gh = st.window.snapshot().game.is_some();
                     (ct, fl, mode, gh)
                 };
                 if is_ct {
                     let _ = apply_click_through(app, false);
                 }
-                if let Some(win) = app.get_webview_window("main") {
-                    app.state::<AppState>()
-                        .user_hidden
-                        .store(false, std::sync::atomic::Ordering::Release);
-                    let already_expanded = win.is_visible().unwrap_or(false)
-                        && !is_game_hidden
-                        && !is_floating
-                        && matches!(cur_mode.as_str(), "expand" | "countdown");
-                    if already_expanded {
-                        let _ = app.emit("capsule://toggle-expand", ());
-                    } else {
-                        crate::focus_window_reliably(&win);
-                        let _ = app.emit("capsule://force-expand", ());
-                    }
-                } else {
-                    let _ = app.emit("capsule://force-expand", ());
+                let already_expanded = app.state::<AppState>().window.snapshot().visible()
+                    && !is_game_hidden && !is_floating && matches!(cur_mode.as_str(), "expand" | "countdown");
+                if !already_expanded {
+                    crate::request_user_visibility(app, false);
+                }
+                let event = if already_expanded { "capsule://toggle-expand" } else { "capsule://force-expand" };
+                if let Err(e) = app.emit(event, ()) {
+                    eprintln!("[托盘] 窗口切换失败：{e}");
                 }
             }
         })

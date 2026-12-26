@@ -85,14 +85,8 @@ pub fn set_hide_in_game(app: AppHandle, enabled: bool) -> Result<Config, String>
 #[tauri::command]
 pub fn get_game_hide_status(app: AppHandle) -> crate::game_detect::GameHideStatusPayload {
     let state = app.state::<AppState>();
-    let hidden = state
-        .game_hidden
-        .load(std::sync::atomic::Ordering::Acquire);
-    let game_name = state
-        .active_game_name
-        .read()
-        .ok()
-        .and_then(|g| g.clone());
+    let game_name = state.window.snapshot().game;
+    let hidden = game_name.is_some();
     crate::game_detect::GameHideStatusPayload { hidden, game_name }
 }
 

@@ -1401,11 +1401,11 @@ pub fn spawn_game_hide_monitor(app: AppHandle) {
 
             if !feature_enabled {
                 if let Some(GameHideTransition::Show) = tracker.evaluate(false, None) {
-                    crate::apply_game_auto_hide(&app, false, None);
+                    crate::apply_game_auto_hide(&app, None);
                 } else {
                     let state = app.state::<AppState>();
-                    if state.game_hidden.load(Ordering::Acquire) {
-                        crate::apply_game_auto_hide(&app, false, None);
+                    if state.window.snapshot().game.is_some() {
+                        crate::apply_game_auto_hide(&app, None);
                     }
                 }
                 tokio::time::sleep(Duration::from_millis(1100)).await;
@@ -1418,11 +1418,7 @@ pub fn spawn_game_hide_monitor(app: AppHandle) {
                 .map(|h| h.0 as isize);
             let own_panel_active = {
                 let state = app.state::<AppState>();
-                let mode_active = state
-                    .window_mode
-                    .read()
-                    .map(|m| matches!(m.as_str(), "expand" | "countdown" | "alert"))
-                    .unwrap_or(false);
+                let mode_active = matches!(state.window.snapshot().mode.as_str(), "expand" | "countdown" | "alert");
                 mode_active || state.pet_menu_visible.load(Ordering::Acquire)
             };
             let detected = win_impl::detect_active_game(
@@ -1435,10 +1431,10 @@ pub fn spawn_game_hide_monitor(app: AppHandle) {
             if let Some(transition) = tracker.evaluate(true, detected) {
                 match transition {
                     GameHideTransition::Hide(game_name) => {
-                        crate::apply_game_auto_hide(&app, true, Some(game_name));
+                        crate::apply_game_auto_hide(&app, Some(game_name));
                     }
                     GameHideTransition::Show => {
-                        crate::apply_game_auto_hide(&app, false, None);
+                        crate::apply_game_auto_hide(&app, None);
                     }
                 }
             }

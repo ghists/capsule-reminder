@@ -12,6 +12,141 @@ use tauri::{
     AppHandle, Emitter, Manager, Monitor, PhysicalPosition, PhysicalSize, WebviewWindow,
 };
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Visibility { Visible, UserHidden, AutoHidden }
+
+#[derive(Clone)]
+pub(crate) struct WindowSnapshot {
+    pub mode: String,
+    pub game: Option<String>,
+    manual: bool,
+    through: bool,
+    focus: bool,
+    generation: u64,
+}
+
+impl WindowSnapshot {
+    fn visibility(&self) -> Visibility {
+        if self.manual { Visibility::UserHidden }
+        else if self.game.is_some() { Visibility::AutoHidden }
+        else { Visibility::Visible }
+    }
+
+    pub fn visible(&self) -> bool { self.visibility() == Visibility::Visible }
+
+    fn apply(&mut self, change: WindowChange) {
+        match change {
+            WindowChange::Layout { mode, through, focus } => {
+                self.through = through && !matches!(mode.as_str(), "alert" | "toast" | "suggest" | "launch");
+                self.focus = focus && !self.through;
+                self.mode = mode;
+            }
+            WindowChange::User(hide) => {
+                self.manual = hide;
+                self.focus = !hide;
+                self.through = false;
+                self.generation += 1;
+            }
+            WindowChange::Game(name) => {
+                self.game = name;
+                self.focus = false;
+                self.generation += 1;
+            }
+            WindowChange::Through(enabled) => {
+                self.through = enabled && self.visible() && self.mode == "idle";
+            }
+            WindowChange::Restore => self.focus = false,
+        }
+    }
+}
+
+pub struct WindowState(std::sync::RwLock<WindowSnapshot>);
+
+impl WindowState {
+    pub fn new(mode: &str) -> Self {
+        Self(std::sync::RwLock::new(WindowSnapshot {
+            mode: mode.into(), game: None, manual: false,
+            through: false, focus: false, generation: 0,
+        }))
+    }
+
+    pub(crate) fn snapshot(&self) -> WindowSnapshot {
+        self.0.read().expect("窗口状态锁异常").clone()
+    }
+}
+
+enum WindowChange {
+    Layout { mode: String, through: bool, focus: bool },
+    User(bool),
+    Game(Option<String>),
+    Through(bool),
+    Restore,
+}
+
+// 在同一处提交模式、穿透、显示和焦点意图。调用系统窗口接口前释放锁，避免消息重入死锁。
+fn transition_window(app: &AppHandle, change: WindowChange) -> Result<WindowSnapshot, String> {
+    let win = app.get_webview_window("main").ok_or("未找到主胶囊窗口")?;
+    let state = app.state::<AppState>();
+    let pointer_only = matches!(change, WindowChange::Through(_));
+    let alert = matches!(&change, WindowChange::Layout { mode, .. } if mode == "alert");
+    let view = {
+        let mut view = state.window.0.write().map_err(|_| "无法更新窗口状态")?;
+        if pointer_only && (!view.visible() || view.mode != "idle") {
+            return Ok(view.clone());
+        }
+        if let WindowChange::Through(on) = &change {
+            if view.through == *on { return Ok(view.clone()); }
+        }
+        view.apply(change);
+        view.clone()
+    };
+    let handle = app.clone();
+    app.run_on_main_thread(move || {
+        let current = handle.state::<AppState>().window.snapshot();
+        if let Err(e) = set_window_click_through(&win, current.through) {
+            crate::scheduler::report_error(&handle, &e);
+        }
+        if pointer_only { return; }
+        let passive = matches!(current.mode.as_str(), "alert" | "launch" | "suggest" | "toast");
+        set_window_no_activate(&win, passive);
+        if !(current.visible() || (alert && current.mode == "alert")) {
+            hide_window_silently(&win);
+        } else if current.focus && !passive {
+            focus_window_reliably(&win);
+        } else {
+            show_window_no_activate(&win);
+        }
+    }).map_err(|e| format!("主窗口切换失败：{e}"))?;
+    Ok(view)
+}
+
+pub(crate) fn request_user_visibility(app: &AppHandle, hide: bool) {
+    if let Err(e) = transition_window(app, WindowChange::User(hide)) {
+        crate::scheduler::report_error(app, &e);
+    }
+}
+
+pub(crate) fn restore_visible_window(app: &AppHandle) -> Result<(), String> {
+    transition_window(app, WindowChange::Restore).map(|_| ())
+}
+
+#[cfg(test)]
+#[test]
+fn manual_hide_survives_game_and_passthrough() {
+    let mut s = WindowState::new("idle").snapshot();
+    s.apply(WindowChange::Game(Some("测试".into())));
+    assert_eq!(s.visibility(), Visibility::AutoHidden);
+    s.apply(WindowChange::User(true));
+    s.apply(WindowChange::Game(None));
+    s.apply(WindowChange::Through(true));
+    assert_eq!(s.visibility(), Visibility::UserHidden);
+    assert!(!s.through);
+    s.apply(WindowChange::User(false));
+    assert!(s.visible() && s.focus);
+    s.apply(WindowChange::Layout {mode:"alert".into(), through:true, focus:false});
+    assert!(!s.through && !s.focus);
+}
+
 /// 根据贴边方向与垂直比例计算窗口左上角物理坐标，并保留上下安全边距避免溢出屏幕
 pub fn compute_dock_position(
     mon_pos: (i32, i32),
@@ -204,30 +339,28 @@ pub(crate) fn set_webview_visible(_window: &WebviewWindow, _visible: bool) {}
 /// 彻底绕开 tao::WindowState::apply_diff 附带的 ShowWindow(SW_HIDE/SW_SHOW) 与 SWP_FRAMECHANGED 副作用，
 /// 保证悬停/移开桌宠绝不会误隐窗口，也不会在游戏隐藏期间把窗口意外弹出
 #[cfg(windows)]
-pub(crate) fn set_window_click_through(window: &WebviewWindow, enabled: bool) {
+fn set_window_click_through(window: &WebviewWindow, enabled: bool) -> Result<(), String> {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GetWindowLongPtrW, SetWindowLongPtrW, GWL_EXSTYLE, WS_EX_LAYERED, WS_EX_TRANSPARENT,
     };
     let mask = (WS_EX_TRANSPARENT | WS_EX_LAYERED) as isize;
-    if let Ok(hwnd) = window.hwnd() {
-        unsafe {
-            let hwnd_sys = hwnd.0 as windows_sys::Win32::Foundation::HWND;
-            let ex_style = GetWindowLongPtrW(hwnd_sys, GWL_EXSTYLE);
-            let next_style = if enabled {
-                ex_style | mask
-            } else {
-                ex_style & !mask
-            };
-            if next_style != ex_style {
-                SetWindowLongPtrW(hwnd_sys, GWL_EXSTYLE, next_style);
+    let hwnd = window.hwnd().map_err(|e| e.to_string())?.0 as windows_sys::Win32::Foundation::HWND;
+    unsafe {
+        let old = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let next = if enabled { old | mask } else { old & !mask };
+        if next != old {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
+            if GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & mask != next & mask {
+                return Err("Windows 未应用鼠标穿透状态".into());
             }
         }
     }
+    Ok(())
 }
 
 #[cfg(not(windows))]
-pub(crate) fn set_window_click_through(window: &WebviewWindow, enabled: bool) {
-    let _ = window.set_ignore_cursor_events(enabled);
+fn set_window_click_through(window: &WebviewWindow, enabled: bool) -> Result<(), String> {
+    window.set_ignore_cursor_events(enabled).map_err(|e| e.to_string())
 }
 
 /// 隐藏主窗口并暂停 WebView2 渲染，同时保持 tao 内部 WindowFlags::VISIBLE 不失步：
@@ -373,10 +506,6 @@ pub fn apply_capsule_window_geometry_opts(
     } else {
         mode
     };
-
-    if let Ok(mut mode_guard) = state.window_mode.write() {
-        *mode_guard = effective_mode.to_string();
-    }
 
     let skin_layout = state
         .active_skin_layout
@@ -575,56 +704,16 @@ pub fn apply_capsule_window_geometry_opts(
         }
     }
 
-    let is_game_hidden = state.game_hidden.load(Ordering::Acquire);
-
-    if effective_mode == "suggest"
-        || effective_mode == "toast"
-        || effective_mode == "alert"
-        || effective_mode == "launch"
-    {
-        // 到期弹窗/建议/轻提示即便处于悬浮穿透模式也必须临时可点击，且禁止抢占前台焦点；
-        // 打游戏自动隐藏期间禁止被动轻建议/Toast/执行气泡弹窗打断游戏，仅放行紧急 alert 提醒
-        state.pet_passthrough.store(false, Ordering::Release);
-        set_window_click_through(&window, false);
-        set_window_no_activate(&window, true);
-        if !is_game_hidden || effective_mode == "alert" {
-            show_window_no_activate(&window);
-        }
-    } else if ui_cfg.floating_mode {
-        state.pet_passthrough.store(false, Ordering::Release);
-        set_window_no_activate(&window, false);
-        if focus_override == Some(true) && !ui_cfg.click_through {
-            set_window_click_through(&window, false);
-            focus_window_reliably(&window);
-        } else {
-            set_window_click_through(&window, ui_cfg.click_through);
-            if !is_game_hidden {
-                show_window_no_activate(&window);
-            }
-        }
+    let focus = if ui_cfg.floating_mode {
+        focus_override == Some(true) && !ui_cfg.click_through
     } else {
-        state.pet_passthrough.store(false, Ordering::Release);
-        set_window_click_through(&window, false);
-        match effective_mode {
-            "expand" | "countdown" => {
-                set_window_no_activate(&window, false);
-                if focus_override != Some(false) {
-                    focus_window_reliably(&window);
-                } else if !is_game_hidden {
-                    show_window_no_activate(&window);
-                }
-            }
-            _ => {
-                set_window_no_activate(&window, false);
-                if is_game_hidden {
-                    hide_window_silently(&window);
-                } else if !state.user_hidden.load(Ordering::Acquire) {
-                    show_window_no_activate(&window);
-                }
-            }
-        }
-    }
-
+        matches!(effective_mode, "expand" | "countdown") && focus_override != Some(false)
+    };
+    transition_window(app, WindowChange::Layout {
+        mode: effective_mode.to_string(),
+        through: ui_cfg.floating_mode && ui_cfg.click_through,
+        focus,
+    })?;
     Ok(())
 }
 
@@ -689,7 +778,7 @@ pub fn set_pet_auto_peek(app: &AppHandle, active: bool) -> Result<String, String
         .get_webview_window("main")
         .ok_or_else(|| "未找到主胶囊窗口".to_string())?;
     let state = app.state::<AppState>();
-    if state.game_hidden.load(Ordering::Acquire) {
+    if state.window.snapshot().game.is_some() {
         return Ok("none".to_string());
     }
 
@@ -699,11 +788,7 @@ pub fn set_pet_auto_peek(app: &AppHandle, active: bool) -> Result<String, String
             .read()
             .map(|l| l.is_pet_mode())
             .unwrap_or(false);
-        let is_idle = state
-            .window_mode
-            .read()
-            .map(|m| m.as_str() == "idle")
-            .unwrap_or(false);
+        let is_idle = state.window.snapshot().mode == "idle";
         let cfg = state
             .config
             .read()
@@ -787,8 +872,7 @@ pub fn begin_capsule_drag(app: &AppHandle) -> Result<(), String> {
         .get_webview_window("main")
         .ok_or_else(|| "未找到主胶囊窗口".to_string())?;
     let state = app.state::<AppState>();
-    state.pet_passthrough.store(false, Ordering::Release);
-    set_window_click_through(&window, false);
+    transition_window(app, WindowChange::Through(false))?;
     state.drag_seq.fetch_add(1, Ordering::SeqCst);
     if let Ok(mut g) = state.pet_drag_peek_preview.lock() {
         *g = "none".to_string();
@@ -847,11 +931,7 @@ pub fn update_capsule_drag(app: &AppHandle) -> Result<(), String> {
         .read()
         .map(|l| l.is_pet_mode())
         .unwrap_or(false)
-        && state
-            .window_mode
-            .read()
-            .map(|m| m.as_str() == "idle")
-            .unwrap_or(false);
+        && state.window.snapshot().mode == "idle";
 
     let mut target_x = (cursor.x - dx).round() as i32;
     let mut target_y = (cursor.y - dy).round() as i32;
@@ -980,11 +1060,7 @@ pub async fn end_capsule_drag(app: &AppHandle) -> Result<Config, String> {
             .read()
             .map(|l| l.clone())
             .unwrap_or_default();
-        let is_idle = state
-            .window_mode
-            .read()
-            .map(|m| m.as_str() == "idle")
-            .unwrap_or(false);
+        let is_idle = state.window.snapshot().mode == "idle";
         (is_idle && layout.is_pet_mode() && layout.pet_free_drag, layout)
     };
 
@@ -1220,9 +1296,6 @@ pub fn apply_click_through(app: &AppHandle, enabled: bool) -> Result<Config, Str
         return Err("请先开启「常驻悬浮窗模式」后再启用鼠标穿透".to_string());
     }
 
-    if let Some(win) = app.get_webview_window("main") {
-        set_window_click_through(&win, enabled);
-    }
 
     let updated_cfg = {
         let mut guard = state
@@ -1261,11 +1334,7 @@ pub fn apply_countdown_mode(app: &AppHandle, enabled: bool) -> Result<Config, St
 
     storage::save_config(&state.data_dir, &updated_cfg)?;
 
-    let cur_mode = state
-        .window_mode
-        .read()
-        .map(|m| m.clone())
-        .unwrap_or_else(|_| "idle".to_string());
+    let cur_mode = state.window.snapshot().mode;
     if updated_cfg.ui.floating_mode || cur_mode == "expand" || cur_mode == "countdown" {
         let next_mode = if enabled { "countdown" } else { "expand" };
         let _ = apply_capsule_window_geometry_opts(
@@ -1301,31 +1370,24 @@ pub fn apply_dnd_mode(app: &AppHandle, enabled: bool) -> Result<Config, String> 
 
 /// 响应 PC 游戏/全屏视频前后台切换：进入时在 UI 主线程原子隐藏主窗口与右键浮窗并暂停 WebView2，
 /// 退出或切回桌面时无焦点恢复、立即重贴边并在 +450ms/+1200ms 延时自愈（覆盖独占全屏分辨率切换与 DWM 重置）
-pub fn apply_game_auto_hide(app: &AppHandle, hidden: bool, game_name: Option<String>) {
-    let state = app.state::<AppState>();
-    let prev_hidden = state.game_hidden.swap(hidden, Ordering::AcqRel);
-    let restore_gen = state.game_restore_gen.fetch_add(1, Ordering::AcqRel) + 1;
-    if let Ok(mut guard) = state.active_game_name.write() {
-        *guard = if hidden { game_name.clone() } else { None };
-    }
-
+pub fn apply_game_auto_hide(app: &AppHandle, game_name: Option<String>) {
+    let hidden = game_name.is_some();
     let handle = app.clone();
-    let emit_change = prev_hidden != hidden;
     let payload_name = game_name.clone();
-    let _ = app.run_on_main_thread(move || {
+    if let Err(e) = app.run_on_main_thread(move || {
         let st = handle.state::<AppState>();
+        let prev_hidden = st.window.snapshot().game.is_some();
+        let after = match transition_window(&handle, WindowChange::Game(game_name)) {
+            Ok(view) => view,
+            Err(e) => return crate::scheduler::report_error(&handle, &e),
+        };
+        let restore_gen = after.generation;
+        let emit_change = prev_hidden != hidden;
         if hidden {
             hide_pet_context_menu(&handle);
-            if let Some(win) = handle.get_webview_window("main") {
-                hide_window_silently(&win);
-            }
-        } else if !st.user_hidden.load(Ordering::Acquire) {
-            if let Some(win) = handle.get_webview_window("main") {
-                let is_idle = st
-                    .window_mode
-                    .read()
-                    .map(|m| m.as_str() == "idle")
-                    .unwrap_or(false);
+        } else if !after.manual {
+            {
+                let is_idle = st.window.snapshot().mode == "idle";
                 let is_floating = st
                     .config
                     .read()
@@ -1338,7 +1400,6 @@ pub fn apply_game_auto_hide(app: &AppHandle, hidden: bool, game_name: Option<Str
                 if is_idle && !is_floating && !is_dragging {
                     let _ = apply_capsule_window_geometry_opts(&handle, "idle", None, Some(false));
                 }
-                show_window_no_activate(&win);
             }
 
             // 延时自愈：独占全屏游戏切回桌面时分辨率/DPI 与 DWM 合成恢复常耗时 300~1200ms，
@@ -1350,17 +1411,12 @@ pub fn apply_game_auto_hide(app: &AppHandle, hidden: bool, game_name: Option<Str
                     let h = heal_handle.clone();
                     let _ = heal_handle.run_on_main_thread(move || {
                         let st = h.state::<AppState>();
-                        if st.game_restore_gen.load(Ordering::Acquire) != restore_gen
-                            || st.game_hidden.load(Ordering::Acquire)
-                            || st.user_hidden.load(Ordering::Acquire)
+                        let view = st.window.snapshot();
+                        if view.generation != restore_gen || !view.visible()
                         {
                             return;
                         }
-                        let is_idle = st
-                            .window_mode
-                            .read()
-                            .map(|m| m.as_str() == "idle")
-                            .unwrap_or(false);
+                        let is_idle = st.window.snapshot().mode == "idle";
                         let is_floating = st
                             .config
                             .read()
@@ -1372,12 +1428,8 @@ pub fn apply_game_auto_hide(app: &AppHandle, hidden: bool, game_name: Option<Str
                         }
                         if is_idle && !is_floating {
                             let _ = apply_capsule_window_geometry_opts(&h, "idle", None, Some(false));
-                        } else if let Some(win) = h.get_webview_window("main") {
-                            if !win.is_visible().unwrap_or(true) {
-                                show_window_no_activate(&win);
-                            } else {
-                                set_webview_visible(&win, true);
-                            }
+                        } else if let Err(e) = restore_visible_window(&h) {
+                            eprintln!("[窗口] 恢复显示失败：{e}");
                         }
                         // 第 1 次自愈时再发一次非隐藏通知，兜底 D3D 设备重置期间前端刚恢复的首帧绘制
                         if idx == 0 {
@@ -1403,61 +1455,21 @@ pub fn apply_game_auto_hide(app: &AppHandle, hidden: bool, game_name: Option<Str
                 },
             );
         }
-    });
+    }) {
+        crate::scheduler::report_error(app, &format!("游戏窗口切换失败：{e}"));
+    }
 }
 
 /// 桌宠待机态透明空白区像素级动态鼠标穿透控制（严格受限于 pet + idle + 非悬浮 + 非拖拽，杜绝异步竞态误穿透面板）
 pub fn set_pet_passthrough(app: &AppHandle, enabled: bool) -> Result<bool, String> {
-    let window = app
-        .get_webview_window("main")
-        .ok_or_else(|| "未找到主胶囊窗口".to_string())?;
     let state = app.state::<AppState>();
-    let mode_guard = state
-        .window_mode
-        .read()
-        .map_err(|_| "读取窗口模式锁失败".to_string())?;
-    let allow = {
-        let is_pet = state
-            .active_skin_layout
-            .read()
-            .map(|l| l.is_pet_mode())
-            .unwrap_or(false);
-        let is_idle = mode_guard.as_str() == "idle";
-        let is_floating = state
-            .config
-            .read()
-            .map(|c| c.ui.floating_mode)
-            .unwrap_or(false);
-        let is_dragging = state
-            .drag_offset
-            .lock()
-            .map(|g| g.is_some())
-            .unwrap_or(false);
-        let is_hidden = state.game_hidden.load(Ordering::Acquire)
-            || state.user_hidden.load(Ordering::Acquire);
-        is_pet && is_idle && !is_floating && !is_dragging && !is_hidden
-    };
-
-    if !allow {
-        if state.pet_passthrough.swap(false, Ordering::AcqRel) {
-            let is_floating_ct = state
-                .config
-                .read()
-                .map(|c| c.ui.floating_mode && c.ui.click_through)
-                .unwrap_or(false);
-            if !is_floating_ct {
-                set_window_click_through(&window, false);
-            }
-        }
+    let view = state.window.snapshot();
+    if !view.visible() || view.mode != "idle" || state.config.read().map_err(|_| "配置锁异常")?.ui.floating_mode {
         return Ok(false);
     }
-
-    let prev = state.pet_passthrough.swap(enabled, Ordering::AcqRel);
-    if prev != enabled {
-        set_window_click_through(&window, enabled);
-    }
-    drop(mode_guard);
-    Ok(enabled)
+    let allow = state.active_skin_layout.read().map_err(|_| "皮肤锁异常")?.is_pet_mode()
+        && state.drag_offset.lock().map_err(|_| "拖动锁异常")?.is_none();
+    Ok(transition_window(app, WindowChange::Through(enabled && allow))?.through)
 }
 
 /// 切换「打游戏/全屏自动隐藏」开关并持久化（关闭时立即解除隐藏态）
@@ -1473,8 +1485,8 @@ pub fn apply_hide_in_game(app: &AppHandle, enabled: bool) -> Result<Config, Stri
         guard.clone()
     };
     storage::save_config(&state.data_dir, &updated_cfg)?;
-    if !enabled && state.game_hidden.load(Ordering::Acquire) {
-        apply_game_auto_hide(app, false, None);
+    if !enabled && state.window.snapshot().game.is_some() {
+        apply_game_auto_hide(app, None);
     }
     let _ = rebuild_tray_menu(app);
     let _ = app.emit("capsule://config-changed", &updated_cfg);

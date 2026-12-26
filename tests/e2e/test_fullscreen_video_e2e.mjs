@@ -1,4 +1,5 @@
 // 真机 Win32 全屏视频窗口自动隐藏 + 普通最大化防误伤 E2E 验证脚本
+import {focusScript} from "./isolated.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import http from "node:http";
@@ -60,6 +61,7 @@ class SimpleCdp {
     this.wsUrl = wsUrl;
     this.id = 0;
     this.pending = new Map();
+    this.errors = [];
   }
   connect() {
     return new Promise((resolve, reject) => {
@@ -68,6 +70,10 @@ class SimpleCdp {
       this.ws.onerror = reject;
       this.ws.onmessage = (ev) => {
         const msg = JSON.parse(String(ev.data));
+        if (msg.method === "Runtime.exceptionThrown" ||
+          (msg.method === "Runtime.consoleAPICalled" && msg.params.type === "error")) {
+          this.errors.push(msg.params);
+        }
         if (msg.id && this.pending.has(msg.id)) {
           const { resolve: res, reject: rej } = this.pending.get(msg.id);
           this.pending.delete(msg.id);
@@ -140,6 +146,9 @@ async function main() {
   fs.writeFileSync(
     path.join(dataDir, "config.json"),
     JSON.stringify({
+      system: {autostart:false},
+      sensors: {screen_enabled:false, clipboard_enabled:false},
+      ingest: {enabled:false},
       ui: {
         onboarding_completed: true,
         hide_in_game: true,
@@ -161,6 +170,7 @@ async function main() {
 
   // 拉起一个真实 WinForms 窗口（powershell.exe 位于 NON_GAME_EXES 中，完美模拟 Chrome/PotPlayer 行为）
   const psScript = `
+${focusScript}
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 $form = New-Object System.Windows.Forms.Form
@@ -184,7 +194,7 @@ $timer.Add_Tick({
       $form.FormBorderStyle = "None"
       $form.Bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
       $form.TopMost = $true
-      $form.Activate()
+      Set-TestForeground $form
     }
   }
 })
@@ -202,6 +212,7 @@ $timer.Start()
     assert(target, "未找到主窗口 CDP Target");
     cdp = new SimpleCdp(target.webSocketDebuggerUrl);
     await cdp.connect();
+    await cdp.send("Runtime.enable");
     await sleep(2000); // 等待 1.5s 哨兵冷启动窗口结束
 
     // 1) 打开普通最大化窗口（NON_GAME_EXES），确认不会误隐藏
@@ -297,6 +308,7 @@ $timer.Start()
     const gameSigFile = path.join(dataDir, "game_mode.txt");
     fs.writeFileSync(gameSigFile, "open", "utf8");
     const gamePsScript = `
+${focusScript}
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 $form = New-Object System.Windows.Forms.Form
@@ -314,7 +326,7 @@ $timer.Add_Tick({
   if ($m -eq "close") { $form.Close(); return }
 })
 $timer.Start()
-$form.Add_Shown({ $form.Activate() })
+$form.Add_Shown({ Set-TestForeground $form })
 [void]$form.ShowDialog()
 `;
     const gameProc = spawn("powershell.exe", ["-NoProfile", "-STA", "-Command", gamePsScript], {
@@ -418,10 +430,11 @@ Write-Output $moved
         fs.writeFileSync(gameSigFile, "close", "utf8");
       } catch {}
       try {
-        if (gameProc?.pid) spawn("taskkill", ["/PID", String(gameProc.pid), "/T", "/F"], { stdio: "ignore" });
+        if (gameProc?.pid && gameProc.exitCode === null) spawn("taskkill", ["/PID", String(gameProc.pid), "/T", "/F"], { stdio: "ignore" });
       } catch {}
     }
 
+    assert.deepEqual(cdp.errors, []);
     console.log("[PASS] 真机 Win32 全屏视频 + 多轮游戏隐藏恢复 + 分辨率错位重贴边 E2E 全部通过！");
   } finally {
     cdp?.close();
@@ -429,14 +442,14 @@ Write-Output $moved
       fs.writeFileSync(signalFile, "close", "utf8");
     } catch {}
     try {
-      if (winProc?.pid) spawn("taskkill", ["/PID", String(winProc.pid), "/T", "/F"], { stdio: "ignore" });
+      if (winProc?.pid && winProc.exitCode === null) spawn("taskkill", ["/PID", String(winProc.pid), "/T", "/F"], { stdio: "ignore" });
     } catch {}
     try {
       proc.kill("SIGTERM");
     } catch {}
     await sleep(300);
     try {
-      spawn("taskkill", ["/PID", String(proc.pid), "/T", "/F"], { stdio: "ignore" });
+      if (proc.exitCode === null) spawn("taskkill", ["/PID", String(proc.pid), "/T", "/F"], { stdio: "ignore" });
     } catch {}
     await sleep(350);
     try {

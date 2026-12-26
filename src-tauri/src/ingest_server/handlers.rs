@@ -477,9 +477,7 @@ pub(super) async fn handle_wake(State(backend): State<IngestBackend>, headers: H
     }
 
     if let Some(ref app) = backend.app {
-        app.state::<crate::AppState>()
-            .user_hidden
-            .store(false, std::sync::atomic::Ordering::Release);
+        crate::request_user_visibility(app, false);
         let _ = crate::apply_capsule_window_geometry_opts(app, "expand", None, Some(true));
         let _ = app.emit("capsule://force-expand", ());
     }
@@ -674,11 +672,7 @@ pub(super) async fn handle_quick_nl(
 
     if let Some(ref app) = backend.app {
         let cur_mode = app
-            .state::<crate::AppState>()
-            .window_mode
-            .read()
-            .map(|m| m.clone())
-            .unwrap_or_else(|_| "idle".to_string());
+            .state::<crate::AppState>().window.snapshot().mode;
         if is_high_risk_qnl {
             if (cur_mode == "idle" || cur_mode == "toast") && !cfg.ui.floating_mode {
                 let _ = crate::apply_capsule_window_geometry_opts(app, "suggest", None, Some(false));

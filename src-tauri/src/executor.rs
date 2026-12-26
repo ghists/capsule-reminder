@@ -993,7 +993,7 @@ pub fn deliver_alert(
         None
     } else {
         let cfg = state.config.read().map_err(|_| "无法读取免打扰配置".to_string())?.notify.clone();
-        check_defer_reason(&cfg, payload.triggered_at, state.game_hidden.load(Ordering::Acquire), is_foreground_fullscreen_now)
+        check_defer_reason(&cfg, payload.triggered_at, state.window.snapshot().game.is_some(), is_foreground_fullscreen_now)
     };
     let record = |kind: &str| -> Result<(), String> {
         state.missed_digest.record_items(&[MissedReminderItem {

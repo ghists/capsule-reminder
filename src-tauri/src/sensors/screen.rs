@@ -573,9 +573,7 @@ pub fn spawn_screen_sensor(app: AppHandle) {
             if !sensors_cfg.screen_enabled
                 || dnd_mode
                 || app
-                    .state::<crate::AppState>()
-                    .game_hidden
-                    .load(std::sync::atomic::Ordering::Acquire)
+                    .state::<crate::AppState>().window.snapshot().game.is_some()
             {
                 focused_hwnd = 0;
                 focused_title.clear();

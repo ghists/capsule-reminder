@@ -135,11 +135,7 @@ pub fn save_config(
                 "expand".to_string()
             }
         } else if !old_floating {
-            let cur_mode = state
-                .window_mode
-                .read()
-                .map(|m| m.clone())
-                .unwrap_or_else(|_| "idle".to_string());
+            let cur_mode = state.window.snapshot().mode;
             if cur_mode == "expand" || cur_mode == "countdown" {
                 if config.ui.countdown_mode {
                     "countdown".to_string()
@@ -162,11 +158,9 @@ pub fn save_config(
     }
 
     if !config.ui.hide_in_game
-        && state
-            .game_hidden
-            .load(std::sync::atomic::Ordering::Acquire)
+        && state.window.snapshot().game.is_some()
     {
-        crate::apply_game_auto_hide(&app, false, None);
+        crate::apply_game_auto_hide(&app, None);
     }
 
     let _ = crate::rebuild_tray_menu(&app);
